@@ -1,0 +1,147 @@
+@import "tailwindcss";
+
+:root {
+  --bg: #FFFBF4;
+  --surface: #FFFFFF;
+  --surface-elevated: #FEF3DC;
+  --border: #EDE0C4;
+  --accent: #F59E0B;
+  --accent-light: #92600A;
+  --text: #1C1205;
+  --text-muted: #8A7960;
+}
+
+body {
+  color: var(--text);
+  background: var(--bg);
+  font-family: -apple-system, BlinkMacSystemFont, 'Hiragino Sans', 'Yu Gothic', sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ── App wrapper ── */
+.app-wrapper {
+  max-width: 390px;
+  margin: 0 auto;
+  background: var(--bg);
+  min-height: 100svh;
+  position: relative;
+}
+
+/* ── Shell layout ── */
+.main-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100svh;
+  overflow: hidden;
+}
+
+/* scroll container — sticky headers work relative to this */
+.page-shell {
+  flex: 1;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  min-height: 0;
+}
+
+/* ── Sticky header ── */
+.sticky-header {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  background: rgba(255, 251, 244, 0.92);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+/* ── Nav: mobile bottom bar ── */
+.side-nav {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  height: 64px;
+  border-top: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  z-index: 10;
+  order: 2; /* push to bottom on mobile */
+}
+
+.nav-item {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  text-decoration: none;
+  padding: 6px 0;
+  border-radius: 10px;
+  transition: background 0.1s;
+}
+
+.nav-label { font-size: 10px; }
+.mobile-dot { display: block; }
+
+/* mobile: avatar trigger visible, desktop elements hidden */
+.nav-avatar-btn { display: flex; }
+.nav-logo, .nav-footer, .nav-domain-section { display: none; }
+
+/* ── Desktop ── */
+@media (min-width: 768px) {
+  body {
+    background: linear-gradient(150deg, #FFF0D0 0%, #EDD498 100%);
+  }
+
+  .app-wrapper {
+    max-width: 100%;
+    background: transparent;
+    min-height: 100svh;
+  }
+
+  .main-shell {
+    flex-direction: row;
+    max-width: 1100px;
+    margin: 0 auto;
+    background: var(--bg);
+    box-shadow: 0 0 80px rgba(0, 0, 0, 0.10);
+  }
+
+  /* Sidebar */
+  .side-nav {
+    order: 0; /* reset: sidebar on left */
+    flex-direction: column;
+    width: 240px;
+    height: 100svh;
+    border-top: none;
+    border-right: 1px solid var(--border);
+    background: var(--bg);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    padding: 24px 14px;
+    align-items: stretch;
+    gap: 2px;
+    overflow-y: auto;
+    flex-shrink: 0;
+    position: sticky;
+    top: 0;
+    justify-content: flex-start;
+  }
+
+  .nav-item {
+    flex: none;
+    flex-direction: row;
+    justify-content: flex-start;
+    gap: 14px;
+    padding: 12px 14px;
+  }
+
+  .nav-item:hover { background: var(--surface-elevated); }
+  .nav-label { font-size: 15px; }
+  .mobile-dot { display: none; }
+  .nav-avatar-btn { display: none; }
+  .nav-logo { display: flex; align-items: center; padding: 8px 14px 16px; margin-bottom: 4px; }
+  .nav-footer { display: block; margin-top: auto; padding-top: 16px; border-top: 1px solid var(--border); }
+  .nav-domain-section { display: block; border-top: 1px solid var(--border); padding-top: 10px; margin-top: 8px; }
+}
