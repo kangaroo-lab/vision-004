@@ -1,61 +1,166 @@
 'use client'
+import { useState, useRef, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
 
-const messages = [
-  { role: 'ai', text: '最近、達成したいことや気になっていることはありますか？' },
-  { role: 'user', text: '英語をちゃんと話せるようになりたいんだよね' },
-  { role: 'ai', text: 'いいですね。英語を話せるようになりたい——なぜそう思うようになったんですか？' },
-  { role: 'user', text: '外国人の友達と、普通に会話できるようになりたくて' },
-  { role: 'ai', text: 'その「普通に会話できる」状態になったとき、どんな気持ちになれそうですか？' },
-  { role: 'user', text: '誰かに頼らず、自分の力で世界と繋がれる感覚かな' },
-  { role: 'ai', text: 'なるほど。「自律して世界と繋がれる自分」——それがあなたの理想像ですね。確認させてください。', highlight: true },
-]
+type ChatMessage = { role: 'ai' | 'user'; text: string }
+
+const INITIAL_AI_MSG: ChatMessage = {
+  role: 'ai',
+  text: '今、一番やりたいこと・達成したいことを教えて。',
+}
+
+const COL = { maxWidth: 680, margin: '0 auto', padding: '0 24px' }
 
 export default function OnboardingWhy() {
   const router = useRouter()
+  const [messages, setMessages] = useState<ChatMessage[]>([INITIAL_AI_MSG])
+  const [input, setInput] = useState('')
+  const [loading, setLoading] = useState(false)
+  const [reachedValues, setReachedValues] = useState(false)
+  const [idealSelfDraft, setIdealSelfDraft] = useState<string | null>(null)
+  const [aiName, setAiName] = useState('凪')
+  const bottomRef = useRef<HTMLDivElement>(null)
+  const textareaRef = useRef<HTMLTextAreaElement>(null)
+
+  useEffect(() => {
+    setAiName(sessionStorage.getItem('ai_name') ?? '凪')
+  }, [])
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
+  }, [messages])
+
+  const handleSend = async () => {
+    const text = input.trim()
+    if (!text || loading) return
+
+    const userMsg: ChatMessage = { role: 'user', text }
+    const nextMessages = [...messages, userMsg]
+    setMessages(nextMessages)
+    setInput('')
+    if (textareaRef.current) textareaRef.current.style.height = 'auto'
+    setLoading(true)
+
+    try {
+      const apiMessages = nextMessages.map((m) => ({
+        role: m.role === 'ai' ? 'assistant' : 'user',
+        content: m.text,
+      }))
+      const res = await fetch('/api/v1/onboarding/why-drill', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ messages: apiMessages }),
+      })
+      if (!res.ok) throw new Error(`${res.status}`)
+      const data = await res.json()
+      setMessages((prev) => [...prev, { role: 'ai', text: data.reply }])
+      setReachedValues(data.reached_values)
+      if (data.reached_values && data.ideal_self_draft) {
+        setIdealSelfDraft(data.ideal_self_draft)
+      }
+    } catch (e) {
+      console.error('why-drill error:', e)
+      setMessages((prev) => [...prev, { role: 'ai', text: 'ごめん、うまく受け取れなかった。もう一度送ってみて。' }])
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const handleNext = () => {
+    if (idealSelfDraft) sessionStorage.setItem('ideal_self_draft', idealSelfDraft)
+    router.push('/onboarding/ideal')
+  }
 
   return (
-    <div style={{ minHeight: '100svh', background: 'var(--bg)', display: 'flex', flexDirection: 'column' }}>
+    <div style={{ height: '100svh', display: 'flex', flexDirection: 'column', background: 'var(--bg)' }}>
+
       {/* header */}
-      <div style={{ padding: '20px 20px 12px', borderBottom: '1px solid var(--border)', display: 'flex', alignItems: 'center', gap: 12 }}>
-        <div style={{ width: 36, height: 36, borderRadius: '50%', background: 'var(--accent)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 16, color: '#1C1205' }}>凪</div>
-        <div>
-          <p style={{ fontSize: 14, fontWeight: 600, color: 'var(--text)' }}>凪</p>
-          <p style={{ fontSize: 11, color: 'var(--text-muted)' }}>あなたを知りたい</p>
+      <div style={{ flexShrink: 0, padding: '14px 24px', borderBottom: '1px solid var(--border)' }}>
+        <div style={{ ...COL, display: 'flex', alignItems: 'center', gap: 10 }}>
+          <div style={{ width: 28, height: 28, borderRadius: '50%', background: 'var(--accent)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 13, fontWeight: 700, color: '#1C1205', flexShrink: 0 }}>{aiName}</div>
+          <span style={{ fontSize: 14, fontWeight: 600, color: 'var(--text)' }}>{aiName}</span>
+          <span style={{ fontSize: 13, color: 'var(--text-muted)', marginLeft: 4 }}>— あなたの目標を聞かせて</span>
         </div>
       </div>
 
-      {/* chat */}
-      <div style={{ flex: 1, overflowY: 'auto', padding: '20px 16px', display: 'flex', flexDirection: 'column', gap: 12, paddingBottom: 100 }}>
-        {messages.map((msg, i) => (
-          <div key={i} style={{ display: 'flex', justifyContent: msg.role === 'user' ? 'flex-end' : 'flex-start' }}>
-            {msg.role === 'ai' && (
-              <div style={{ width: 28, height: 28, borderRadius: '50%', background: 'var(--accent)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 12, color: '#1C1205', marginRight: 8, flexShrink: 0, alignSelf: 'flex-end' }}>凪</div>
-            )}
-            <div style={{
-              maxWidth: '75%',
-              background: msg.role === 'user' ? 'var(--accent)' : msg.highlight ? 'var(--surface-elevated)' : 'var(--surface)',
-              border: msg.highlight ? '1px solid var(--accent)' : '1px solid var(--border)',
-              borderRadius: msg.role === 'user' ? '18px 18px 4px 18px' : '4px 18px 18px 18px',
-              padding: '10px 14px',
-              fontSize: 14,
-              lineHeight: 1.6,
-              color: 'var(--text)',
-            }}>
-              {msg.text}
+      {/* messages */}
+      <div style={{ flex: 1, overflowY: 'auto', paddingTop: 32 }}>
+        {messages.map((msg, i) =>
+          msg.role === 'ai' ? (
+            <div key={i} style={{ ...COL, marginBottom: 28, display: 'flex', gap: 14, alignItems: 'flex-start' }}>
+              <div style={{ width: 28, height: 28, borderRadius: '50%', background: 'var(--accent)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 13, fontWeight: 700, color: '#1C1205', flexShrink: 0, marginTop: 2 }}>{aiName}</div>
+              <p style={{ fontSize: 16, lineHeight: 1.75, color: 'var(--text)', margin: 0 }}>{msg.text}</p>
             </div>
+          ) : (
+            <div key={i} style={{ ...COL, marginBottom: 28, display: 'flex', justifyContent: 'flex-end' }}>
+              <div style={{ background: '#EDE4D4', borderRadius: '20px 20px 4px 20px', padding: '12px 18px', maxWidth: '80%' }}>
+                <p style={{ fontSize: 16, lineHeight: 1.65, color: 'var(--text)', margin: 0, whiteSpace: 'pre-wrap' }}>{msg.text}</p>
+              </div>
+            </div>
+          )
+        )}
+
+        {loading && (
+          <div style={{ ...COL, marginBottom: 28, display: 'flex', gap: 14, alignItems: 'flex-start' }}>
+            <div style={{ width: 28, height: 28, borderRadius: '50%', background: 'var(--accent)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 13, fontWeight: 700, color: '#1C1205', flexShrink: 0 }}>{aiName}</div>
+            <p style={{ fontSize: 16, color: 'var(--text-muted)', margin: 0 }}>…</p>
           </div>
-        ))}
+        )}
+        <div ref={bottomRef} />
       </div>
 
-      {/* bottom */}
-      <div style={{ position: 'fixed', bottom: 0, left: 0, right: 0, maxWidth: 390, margin: '0 auto', padding: '12px 16px 28px', background: 'var(--bg)', borderTop: '1px solid var(--border)' }}>
-        <button
-          onClick={() => router.push('/onboarding/ideal')}
-          style={{ width: '100%', background: 'var(--accent)', color: '#1C1205', borderRadius: 14, padding: '14px 0', fontSize: 14, fontWeight: 500, border: 'none', cursor: 'pointer' }}
-        >
-          理想像を確認する →
-        </button>
+      {/* input */}
+      <div style={{ flexShrink: 0, padding: '12px 24px 24px' }}>
+        <div style={{ ...COL }}>
+          {/* 次へボタン — 条件が揃ったとき表示、loading 中は disabled */}
+          {reachedValues && (
+            <button
+              onClick={handleNext}
+              disabled={loading}
+              style={{
+                width: '100%',
+                background: loading ? 'var(--border)' : 'var(--accent)',
+                color: '#1C1205',
+                borderRadius: 14,
+                padding: '14px 0',
+                fontSize: 15,
+                fontWeight: 600,
+                border: 'none',
+                cursor: loading ? 'not-allowed' : 'pointer',
+                marginBottom: 10,
+                transition: 'background 0.15s',
+              }}
+            >
+              目標の整理ができた — 次へ →
+            </button>
+          )}
+
+          {/* 入力フォーム — 常に表示 */}
+          <div style={{ background: '#fff', border: '1px solid var(--border)', borderRadius: 16, padding: '12px 16px', boxShadow: '0 2px 8px rgba(0,0,0,0.06)' }}>
+            <textarea
+              ref={textareaRef}
+              value={input}
+              onChange={(e) => {
+                setInput(e.target.value)
+                e.target.style.height = 'auto'
+                e.target.style.height = `${Math.min(e.target.scrollHeight, 160)}px`
+              }}
+              onKeyDown={(e) => e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && (e.preventDefault(), handleSend())}
+              placeholder={reachedValues ? `違う場合はここで修正を伝えて` : `${aiName}に話しかける...`}
+              disabled={loading}
+              rows={1}
+              style={{ width: '100%', background: 'transparent', border: 'none', outline: 'none', resize: 'none', fontSize: 16, color: 'var(--text)', lineHeight: 1.6, fontFamily: 'inherit', display: 'block' }}
+            />
+            <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 8 }}>
+              <button
+                onClick={handleSend}
+                disabled={!input.trim() || loading}
+                style={{ width: 34, height: 34, borderRadius: '50%', background: input.trim() && !loading ? 'var(--accent)' : 'var(--border)', border: 'none', color: '#1C1205', fontSize: 15, cursor: input.trim() && !loading ? 'pointer' : 'not-allowed', display: 'flex', alignItems: 'center', justifyContent: 'center', transition: 'background 0.15s' }}
+              >↑</button>
+            </div>
+          </div>
+          <p style={{ fontSize: 12, color: 'var(--text-muted)', textAlign: 'center', marginTop: 8 }}>Shift+Enter で改行</p>
+        </div>
       </div>
     </div>
   )

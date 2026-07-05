@@ -1,7 +1,7 @@
 'use client'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 
 /* ── Nav icons ── */
 function IconSoa({ active }: { active: boolean }) {
@@ -108,8 +108,7 @@ function Drawer({ open, onClose }: { open: boolean; onClose: () => void }) {
 }
 
 /* ── Nav ── */
-const tabs = [
-  { href: '/soa', label: '凪', Icon: IconSoa },
+const staticTabs = [
   { href: '/calendar', label: 'カレンダー', Icon: IconCalendar },
   { href: '/todo', label: 'ToDo', Icon: IconTodo },
   { href: '/rooms', label: 'ルーム', Icon: IconRooms },
@@ -117,7 +116,18 @@ const tabs = [
 
 export default function MainLayout({ children }: { children: React.ReactNode }) {
   const [drawerOpen, setDrawerOpen] = useState(false)
+  const [soaName, setSoaName] = useState('コンシェルジュ')
   const pathname = usePathname()
+
+  useEffect(() => {
+    const name = sessionStorage.getItem('ai_name')
+    if (name) setSoaName(name)
+  }, [])
+
+  const tabs = [
+    { href: '/soa', label: soaName, Icon: IconSoa },
+    ...staticTabs,
+  ]
   const isActive = (href: string) => pathname === href || pathname.startsWith(href + '/')
 
   return (

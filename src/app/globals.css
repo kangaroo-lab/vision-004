@@ -14,8 +14,54 @@
 body {
   color: var(--text);
   background: var(--bg);
-  font-family: -apple-system, BlinkMacSystemFont, 'Hiragino Sans', 'Yu Gothic', sans-serif;
+  font-family: var(--font-jp), var(--font-sans), -apple-system, sans-serif;
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  font-feature-settings: "palt";
+  letter-spacing: 0.02em;
+}
+
+/* ── Animations ── */
+@keyframes ring-breathe {
+  0%, 100% { transform: scale(1); opacity: 0.35; }
+  50% { transform: scale(1.1); opacity: 0.15; }
+}
+@keyframes ring-breathe-inner {
+  0%, 100% { transform: scale(1); opacity: 0.45; }
+  50% { transform: scale(1.08); opacity: 0.2; }
+}
+.ring-pulse { animation: ring-breathe 2.4s ease-in-out infinite; }
+.ring-pulse-inner { animation: ring-breathe-inner 2.4s ease-in-out 0.5s infinite; }
+
+/* ── Onboarding shell ── */
+.onboarding-shell {
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  min-height: 100svh;
+  background: var(--bg);
+}
+
+.onboarding-frame {
+  width: 100%;
+  max-width: 390px;
+  min-height: 100svh;
+  position: relative;
+}
+
+@media (min-width: 768px) {
+  .onboarding-shell {
+    background: linear-gradient(150deg, #FFF0D0 0%, #EDD498 100%);
+    align-items: center;
+    padding: 40px 0;
+  }
+
+  .onboarding-frame {
+    min-height: auto;
+    border-radius: 40px;
+    overflow: hidden;
+    box-shadow: 0 32px 80px rgba(0, 0, 0, 0.18), 0 0 0 1px rgba(0,0,0,0.06);
+  }
 }
 
 /* ── App wrapper ── */
