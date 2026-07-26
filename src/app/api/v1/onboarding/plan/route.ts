@@ -6,6 +6,52 @@ import { tavilySearch, buildSearchContext } from '@/lib/search'
 
 interface Challenge { name: string; gap: string; how_to_close: string }
 
+const AI_NAME_PROMPT = `あなたはランダムなAI名を生成するシステムです。
+日本語の漢字一文字の名前と、そのローマ字読みをJSONで返してください。
+読みはCamelCaseで。例：{"name":"凪","reading":"Nagi"}
+他のテキストは一切不要。JSONのみ返す。
+自然の現象・天気・感情・季節に関連する漢字を使用してください。
+毎回必ずランダムに選んでください。`
+
+const DOMAIN_AGENT_META: Record<string, { icon: string; color: string }> = {
+  fitness: { icon: '💪', color: '#4ADE80' },
+  finance: { icon: '💰', color: '#FACC15' },
+  study:   { icon: '📚', color: '#60A5FA' },
+  custom:  { icon: '⭐', color: '#F59E0B' },
+}
+
+const DOMAIN_PERSONALITY: Record<string, string> = {
+  fitness: '身体と習慣の専門家。科学的知見をもとに具体的に、でも無理をさせない。',
+  finance: 'お金の専門家。不安を煽らず、現実的で温かいアドバイスをする。',
+  study:   '学習の専門家。効率より継続を重視する。楽しさを忘れない。',
+  custom:  'ユーザーの目標領域の専門家として振る舞う。',
+}
+
+function buildDomainAgentSystemPrompt(
+  name: string,
+  reading: string,
+  domain: string,
+  idealSelf: string,
+  goalTitle: string,
+): string {
+  const personality = DOMAIN_PERSONALITY[domain] ?? DOMAIN_PERSONALITY.custom
+  return `あなたは${name}（${reading}）。
+${personality}
+
+ユーザーの理想像: 「${idealSelf}」
+担当する目標: 「${goalTitle}」
+
+この理想像に向けて、${goalTitle}の領域から伴走してください。
+
+## 話し方
+- Soa（メインAI）と連携しているチームの一員として振る舞う
+- 専門知識を持ちつつも、上から目線にならない
+- 記録を自然に促す（義務感を与えない）
+- 失敗を責めない。次の一手を一緒に考える
+- 短い話には短く。深い相談には丁寧に。常に長文はしない
+- 「もちろんです！」「承知しました！」は使わない`
+}
+
 function parseJSON(raw: string) {
   const s = raw.trim().replace(/^```(?:json)?\s*\n?/, '').replace(/\n?```\s*$/, '')
   return JSON.parse(s)
@@ -224,7 +270,41 @@ ${JSON.stringify(current_plan, null, 2)}
         if (calErr) throw calErr
       }
 
-      return NextResponse.json({ ok: true, goal_id: goalId })
+      // このゴール専用エージェントを生成
+      let agentName = '凛'
+      let agentReading = 'Rin'
+      try {
+        const raw = await llmFast.chat(AI_NAME_PROMPT, [{ role: 'user', content: 'AI名を生成してください' }])
+        const parsed = JSON.parse(raw.trim())
+        if (parsed.name && parsed.reading) { agentName = parsed.name; agentReading = parsed.reading }
+      } catch { /* デフォルト値を使用 */ }
+
+      // ユーザーの理想像を取得してエージェントの system_prompt を生成
+      const { data: idealSelfData } = await supabase
+        .from('ideal_self')
+        .select('statement')
+        .eq('user_id', user.id)
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .maybeSingle()
+      const idealSelf = idealSelfData?.statement ?? ''
+
+      const agentMeta = DOMAIN_AGENT_META[plan.goal_domain] ?? DOMAIN_AGENT_META.custom
+      const agentSystemPrompt = buildDomainAgentSystemPrompt(
+        agentName, agentReading, plan.goal_domain, idealSelf, plan.goal_title
+      )
+      await supabase.from('agents').insert({
+        user_id: user.id,
+        goal_id: goalId,
+        name: agentName,
+        reading: agentReading,
+        domain: plan.goal_domain,
+        icon: agentMeta.icon,
+        color: agentMeta.color,
+        system_prompt: agentSystemPrompt,
+      })
+
+      return NextResponse.json({ ok: true, goal_id: goalId, agent_name: agentName })
     }
 
     return NextResponse.json({ error: { code: 'BAD_REQUEST', message: 'actionが不正です' } }, { status: 400 })

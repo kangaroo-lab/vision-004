@@ -1,87 +1,204 @@
 'use client'
+import { useState, useRef, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
-import { useState } from 'react'
 import MarkdownMessage from '@/components/MarkdownMessage'
 
-const roomData: Record<string, { name: string; domain: string; icon: string; color: string; messages: { role: string; text: string; time: string }[] }> = {
-  finance: {
-    name: '燈', domain: '家計', icon: '💰', color: '#FACC15',
-    messages: [
-      { role: 'user', text: '先月の家計どうだった？', time: '昨日' },
-      {
-        role: 'ai',
-        text: `## 5月の家計レポート
+type SideEffects =
+  | { type: 'fitness'; saved: number; categories: string[] }
+  | { type: 'finance'; saved: number; transactions: Array<{ type: string; amount: number; category: string }> }
+  | null
 
-| 項目 | 金額 |
-|------|------|
+type ChatMessage = { role: 'ai' | 'user'; text: string; time: string; sideEffects?: SideEffects }
 
-- **収入** ¥380,000
-- **支出** ¥298,500
-- **貯蓄** ¥81,500 \`21.4%\`
+type RoomInfo = {
+  id: string
+  title: string
+  domain: string
+  domain_label: string
+  agent_id: string | null
+  agent_name: string
+  icon: string
+  color: string
+}
 
----
+function SideEffectsCard({ effects, color }: { effects: NonNullable<SideEffects>; color: string }) {
+  if (effects.type === 'fitness') {
+    const label = effects.categories.length > 0
+      ? `${effects.categories.join('・')}トレを記録したよ`
+      : `トレーニング ${effects.saved}件を記録したよ`
+    return (
+      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, background: `${color}18`, border: `1px solid ${color}40`, borderRadius: 10, padding: '5px 10px', marginTop: 8 }}>
+        <span style={{ fontSize: 13 }}>✅</span>
+        <span style={{ fontSize: 12, color: color, fontWeight: 600 }}>{label}</span>
+      </div>
+    )
+  }
+  if (effects.type === 'finance') {
+    const total = effects.transactions.reduce((s, t) => s + t.amount, 0)
+    const label = effects.transactions.length === 1
+      ? `${effects.transactions[0].category} ¥${effects.transactions[0].amount.toLocaleString()} を記録したよ`
+      : `収支 ${effects.saved}件（¥${total.toLocaleString()}）を記録したよ`
+    return (
+      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, background: `${color}18`, border: `1px solid ${color}40`, borderRadius: 10, padding: '5px 10px', marginTop: 8 }}>
+        <span style={{ fontSize: 13 }}>✅</span>
+        <span style={{ fontSize: 12, color: color, fontWeight: 600 }}>{label}</span>
+      </div>
+    )
+  }
+  return null
+}
 
-### 注目ポイント
-
-貯蓄率は目標の **20%** をクリア。ただし食費が予算オーバー。`,
-        time: '昨日',
-      },
-      { role: 'user', text: '食費の内訳見せて', time: '昨日' },
-      {
-        role: 'ai',
-        text: `### 食費内訳（5月）
-
-- スーパー: **¥38,200**
-- 外食: ¥22,800
-- カフェ: ¥8,400
-
-合計 \`¥69,400\` — 予算¥60,000に対して **+¥9,400（115%）**
-
-カフェ代が前月比+¥3,200。外出が増えた週が原因。来月は \`¥6,000\` を上限にするといい。`,
-        time: '昨日',
-      },
-    ],
-  },
-  fitness: {
-    name: '颯', domain: 'フィットネス', icon: '💪', color: '#4ADE80',
-    messages: [
-      {
-        role: 'ai',
-        text: `## 今週のトレーニングログ
-
-- 6/23（火） 背筋トレ ✅
-- 6/24（水） 胸トレ ✅
-- 6/26（金） **未実施**
-
-週3回ペースで順調。このまま継続すれば月末の目標達成できる。`,
-        time: '今日',
-      },
-      { role: 'user', text: '今日も筋トレ→サウナ行くつもり', time: '今日' },
-      {
-        role: 'ai',
-        text: `完璧！今週3回目になるね。
-
-### 今日のおすすめ
-
-胸トレ2日後なので今日は **脚 or 肩** がいい。
-
-1. スクワット 4×10
-2. レッグプレス 3×12
-3. カーフレイズ 3×15
-
----
-
-サウナ後は **30分以内にプロテイン**。忘れずに。`,
-        time: '今日',
-      },
-    ],
-  },
+function currentTime() {
+  return new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' })
 }
 
 export default function RoomPage({ params }: { params: { id: string } }) {
   const router = useRouter()
+  const [room, setRoom] = useState<RoomInfo | null>(null)
+  const [loadError, setLoadError] = useState(false)
+  const [messages, setMessages] = useState<ChatMessage[]>([])
+  const [conversationId, setConversationId] = useState<string | null>(null)
   const [input, setInput] = useState('')
-  const room = roomData[params.id] || roomData.finance
+  const [streaming, setStreaming] = useState(false)
+  const bottomRef = useRef<HTMLDivElement>(null)
+  const textareaRef = useRef<HTMLTextAreaElement>(null)
+
+  useEffect(() => {
+    fetch(`/api/v1/rooms/${params.id}`)
+      .then(r => r.json())
+      .then(async data => {
+        if (data.error) { setLoadError(true); return }
+        setRoom(data)
+
+        // 以前の会話履歴を復元
+        const storedConvId = localStorage.getItem(`vision_conv_${params.id}`)
+        if (storedConvId) {
+          setConversationId(storedConvId)
+          try {
+            const histRes = await fetch(`/api/v1/conversations/${storedConvId}`)
+            if (histRes.ok) {
+              const histData = await histRes.json()
+              if (histData.messages?.length) {
+                const restored: ChatMessage[] = histData.messages.map((m: { role: string; content: string; created_at: string }) => ({
+                  role: m.role === 'assistant' ? 'ai' : 'user',
+                  text: m.content,
+                  time: new Date(m.created_at).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' }),
+                }))
+                setMessages(restored)
+                return
+              }
+            }
+          } catch { /* 復元失敗時はウェルカムメッセージで続行 */ }
+        }
+
+        setMessages([{
+          role: 'ai',
+          text: `こんにちは！${data.domain_label}について何でも相談して。`,
+          time: currentTime(),
+        }])
+      })
+      .catch(() => setLoadError(true))
+  }, [params.id])
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
+  }, [messages])
+
+  const handleSend = async () => {
+    const text = input.trim()
+    if (!text || streaming || !room) return
+
+    setInput('')
+    if (textareaRef.current) textareaRef.current.style.height = 'auto'
+    setStreaming(true)
+
+    const userMsg: ChatMessage = { role: 'user', text, time: currentTime() }
+    setMessages(prev => [...prev, userMsg])
+
+    const aiTime = currentTime()
+    setMessages(prev => [...prev, { role: 'ai', text: '', time: aiTime }])
+
+    try {
+      const res = await fetch('/api/v1/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message: text,
+          conversation_id: conversationId,
+          agent_id: room.agent_id,
+        }),
+      })
+      if (!res.ok || !res.body) throw new Error('通信エラー')
+
+      const reader = res.body.getReader()
+      const decoder = new TextDecoder()
+      let buffer = ''
+      let aiText = ''
+
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        buffer += decoder.decode(value, { stream: true })
+        const lines = buffer.split('\n')
+        buffer = lines.pop() ?? ''
+        for (const line of lines) {
+          if (!line.startsWith('data: ')) continue
+          try {
+            const event = JSON.parse(line.slice(6))
+            if (event.type === 'delta') {
+              aiText += event.content
+              setMessages(prev => {
+                const next = [...prev]
+                next[next.length - 1] = { role: 'ai', text: aiText, time: aiTime }
+                return next
+              })
+            } else if (event.type === 'done') {
+              if (event.conversation_id) {
+                setConversationId(event.conversation_id)
+                localStorage.setItem(`vision_conv_${params.id}`, event.conversation_id)
+              }
+              if (event.side_effects) {
+                setMessages(prev => {
+                  const next = [...prev]
+                  next[next.length - 1] = { ...next[next.length - 1], sideEffects: event.side_effects }
+                  return next
+                })
+              }
+            }
+          } catch { /* skip */ }
+        }
+      }
+    } catch {
+      setMessages(prev => {
+        const next = [...prev]
+        next[next.length - 1] = {
+          role: 'ai',
+          text: 'ごめん、うまく受け取れなかった。もう一度送ってみて。',
+          time: currentTime(),
+        }
+        return next
+      })
+    } finally {
+      setStreaming(false)
+    }
+  }
+
+  if (loadError) {
+    return (
+      <div style={{ height: '100%', background: 'var(--bg)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 12 }}>
+        <p style={{ fontSize: 14, color: 'var(--text-muted)' }}>ルームが見つかりませんでした</p>
+        <button onClick={() => router.back()} style={{ fontSize: 13, color: 'var(--accent-light)', background: 'none', border: 'none', cursor: 'pointer' }}>← 戻る</button>
+      </div>
+    )
+  }
+
+  if (!room) {
+    return (
+      <div style={{ height: '100%', background: 'var(--bg)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+        <p style={{ fontSize: 14, color: 'var(--text-muted)' }}>読み込み中...</p>
+      </div>
+    )
+  }
 
   return (
     <div style={{ height: '100%', background: 'var(--bg)', display: 'flex', flexDirection: 'column' }}>
@@ -92,8 +209,8 @@ export default function RoomPage({ params }: { params: { id: string } }) {
         <div style={{ width: 36, height: 36, borderRadius: '50%', background: `${room.color}25`, border: `2px solid ${room.color}60`, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 16 }}>{room.icon}</div>
         <div style={{ flex: 1 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <p style={{ fontSize: 15, fontWeight: 600, color: 'var(--text)' }}>{room.name}</p>
-            <span style={{ fontSize: 10, color: room.color, background: `${room.color}20`, borderRadius: 8, padding: '1px 7px' }}>{room.domain}</span>
+            <p style={{ fontSize: 15, fontWeight: 600, color: 'var(--text)' }}>{room.agent_name}</p>
+            <span style={{ fontSize: 10, color: room.color, background: `${room.color}20`, borderRadius: 8, padding: '1px 7px' }}>{room.domain_label}</span>
           </div>
           <p style={{ fontSize: 11, color: '#4ADE80' }}>● オンライン</p>
         </div>
@@ -107,13 +224,19 @@ export default function RoomPage({ params }: { params: { id: string } }) {
 
       {/* messages */}
       <div style={{ flex: 1, overflowY: 'auto', padding: '24px 20px', display: 'flex', flexDirection: 'column', gap: 24, minHeight: 0 }}>
-        {room.messages.map((msg, i) => (
+        {messages.map((msg, i) => (
           <div key={i}>
             {msg.role === 'ai' ? (
               <div style={{ display: 'flex', gap: 12, alignItems: 'flex-start' }}>
-                <div style={{ width: 32, height: 32, borderRadius: '50%', background: `${room.color}25`, border: `1.5px solid ${room.color}60`, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 16, flexShrink: 0 }}>{room.icon}</div>
+                <div style={{ width: 32, height: 32, borderRadius: '50%', background: `${room.color}25`, border: `1.5px solid ${room.color}60`, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 16, flexShrink: 0 }}>
+                  {room.icon}
+                </div>
                 <div style={{ flex: 1, paddingTop: 6 }}>
-                  <MarkdownMessage text={msg.text} />
+                  {msg.text
+                    ? <MarkdownMessage text={msg.text} />
+                    : <span style={{ color: 'var(--text-muted)', fontSize: 16 }}>…</span>
+                  }
+                  {msg.sideEffects && <SideEffectsCard effects={msg.sideEffects} color={room.color} />}
                   <p style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 6 }}>{msg.time}</p>
                 </div>
               </div>
@@ -129,19 +252,33 @@ export default function RoomPage({ params }: { params: { id: string } }) {
             )}
           </div>
         ))}
+        <div ref={bottomRef} />
       </div>
 
       {/* input */}
-      <div style={{ flexShrink: 0, padding: '12px 16px', background: 'rgba(255,251,244,0.95)', backdropFilter: 'blur(14px)', borderTop: '1px solid var(--border)' }}>
+      <div style={{ flexShrink: 0, padding: '12px 16px 20px', background: 'rgba(255,251,244,0.95)', backdropFilter: 'blur(14px)', borderTop: '1px solid var(--border)' }}>
         <div style={{ display: 'flex', gap: 10, alignItems: 'flex-end' }}>
-          <input
+          <textarea
+            ref={textareaRef}
             value={input}
-            onChange={e => setInput(e.target.value)}
-            placeholder={`${room.name}に話しかける...`}
-            style={{ flex: 1, background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 24, padding: '11px 18px', fontSize: 15, color: 'var(--text)', outline: 'none' }}
+            onChange={e => {
+              setInput(e.target.value)
+              e.target.style.height = 'auto'
+              e.target.style.height = `${Math.min(e.target.scrollHeight, 120)}px`
+            }}
+            onKeyDown={e => e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && (e.preventDefault(), handleSend())}
+            placeholder={`${room.agent_name}に話しかける...`}
+            disabled={streaming}
+            rows={1}
+            style={{ flex: 1, background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 24, padding: '11px 18px', fontSize: 15, color: 'var(--text)', outline: 'none', resize: 'none', fontFamily: 'inherit', lineHeight: 1.5 }}
           />
-          <button style={{ width: 40, height: 40, borderRadius: '50%', background: input ? room.color : 'var(--border)', border: 'none', color: '#1C1205', fontSize: 16, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, transition: 'background 0.15s' }}>↑</button>
+          <button
+            onClick={handleSend}
+            disabled={!input.trim() || streaming}
+            style={{ width: 40, height: 40, borderRadius: '50%', background: input.trim() && !streaming ? room.color : 'var(--border)', border: 'none', color: '#1C1205', fontSize: 16, cursor: input.trim() && !streaming ? 'pointer' : 'not-allowed', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, transition: 'background 0.15s' }}
+          >↑</button>
         </div>
+        <p style={{ fontSize: 11, color: 'var(--text-muted)', textAlign: 'center', marginTop: 6 }}>Shift+Enter で改行</p>
       </div>
     </div>
   )

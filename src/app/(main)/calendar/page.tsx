@@ -22,6 +22,138 @@ function parseHour(t: string | null) {
   return parseInt(t.slice(0, 2), 10)
 }
 
+type AddEventForm = {
+  title: string
+  date: string
+  start_time: string
+  end_time: string
+  all_day: boolean
+}
+
+function AddEventModal({ defaultDate, onClose, onSaved }: {
+  defaultDate: string
+  onClose: () => void
+  onSaved: (ev: CalEvent) => void
+}) {
+  const [form, setForm] = useState<AddEventForm>({
+    title: '',
+    date: defaultDate,
+    start_time: '09:00',
+    end_time: '10:00',
+    all_day: false,
+  })
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!form.title.trim()) { setError('タイトルを入力してください'); return }
+    setSaving(true)
+    setError(null)
+    try {
+      const body: Record<string, unknown> = {
+        title: form.title.trim(),
+        date: form.date,
+        all_day: form.all_day,
+      }
+      if (!form.all_day) {
+        body.start_time = form.start_time
+        body.end_time = form.end_time
+      }
+      const res = await fetch('/api/v1/calendar', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+      if (!res.ok) throw new Error()
+      const data = await res.json()
+      onSaved(data.event)
+    } catch {
+      setError('保存に失敗しました')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div
+      onClick={e => e.target === e.currentTarget && onClose()}
+      style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', zIndex: 100, display: 'flex', alignItems: 'flex-end', justifyContent: 'center' }}
+    >
+      <div style={{ width: '100%', maxWidth: 560, background: 'var(--bg)', borderRadius: '24px 24px 0 0', padding: '28px 20px 36px' }}>
+        <div style={{ width: 40, height: 4, borderRadius: 2, background: 'var(--border)', margin: '0 auto 20px' }} />
+        <p style={{ fontSize: 16, fontWeight: 600, color: 'var(--text)', marginBottom: 20 }}>予定を追加</p>
+        <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+
+          <div>
+            <label style={{ fontSize: 11, color: 'var(--text-muted)', display: 'block', marginBottom: 5 }}>タイトル</label>
+            <input
+              type="text"
+              value={form.title}
+              onChange={e => setForm(f => ({ ...f, title: e.target.value }))}
+              placeholder="ジム・英語学習・..."
+              autoFocus
+              style={{ width: '100%', background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 12, padding: '12px 14px', fontSize: 15, color: 'var(--text)', outline: 'none', fontFamily: 'inherit', boxSizing: 'border-box' }}
+            />
+          </div>
+
+          <div>
+            <label style={{ fontSize: 11, color: 'var(--text-muted)', display: 'block', marginBottom: 5 }}>日付</label>
+            <input
+              type="date"
+              value={form.date}
+              onChange={e => setForm(f => ({ ...f, date: e.target.value }))}
+              style={{ width: '100%', background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 12, padding: '12px 14px', fontSize: 15, color: 'var(--text)', outline: 'none', fontFamily: 'inherit', boxSizing: 'border-box' }}
+            />
+          </div>
+
+          <label style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer' }}>
+            <div
+              onClick={() => setForm(f => ({ ...f, all_day: !f.all_day }))}
+              style={{ width: 44, height: 24, borderRadius: 12, background: form.all_day ? 'var(--accent)' : 'var(--border)', position: 'relative', transition: 'background 0.2s', flexShrink: 0 }}
+            >
+              <div style={{ position: 'absolute', top: 3, left: form.all_day ? 23 : 3, width: 18, height: 18, borderRadius: '50%', background: form.all_day ? '#1C1205' : 'var(--bg)', transition: 'left 0.2s', boxShadow: '0 1px 3px rgba(0,0,0,0.2)' }} />
+            </div>
+            <span style={{ fontSize: 14, color: 'var(--text)' }}>終日</span>
+          </label>
+
+          {!form.all_day && (
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              <div>
+                <label style={{ fontSize: 11, color: 'var(--text-muted)', display: 'block', marginBottom: 5 }}>開始時刻</label>
+                <input
+                  type="time"
+                  value={form.start_time}
+                  onChange={e => setForm(f => ({ ...f, start_time: e.target.value }))}
+                  style={{ width: '100%', background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 12, padding: '12px 14px', fontSize: 15, color: 'var(--text)', outline: 'none', fontFamily: 'inherit', boxSizing: 'border-box' }}
+                />
+              </div>
+              <div>
+                <label style={{ fontSize: 11, color: 'var(--text-muted)', display: 'block', marginBottom: 5 }}>終了時刻</label>
+                <input
+                  type="time"
+                  value={form.end_time}
+                  onChange={e => setForm(f => ({ ...f, end_time: e.target.value }))}
+                  style={{ width: '100%', background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 12, padding: '12px 14px', fontSize: 15, color: 'var(--text)', outline: 'none', fontFamily: 'inherit', boxSizing: 'border-box' }}
+                />
+              </div>
+            </div>
+          )}
+
+          {error && <p style={{ fontSize: 13, color: '#ef4444', textAlign: 'center' }}>{error}</p>}
+
+          <div style={{ display: 'flex', gap: 10, marginTop: 6 }}>
+            <button type="button" onClick={onClose} style={{ flex: 1, background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 14, padding: '14px 0', fontSize: 15, color: 'var(--text-muted)', cursor: 'pointer' }}>キャンセル</button>
+            <button type="submit" disabled={saving || !form.title.trim()} style={{ flex: 2, background: saving || !form.title.trim() ? 'var(--border)' : 'var(--accent)', border: 'none', borderRadius: 14, padding: '14px 0', fontSize: 15, fontWeight: 600, color: '#1C1205', cursor: saving || !form.title.trim() ? 'not-allowed' : 'pointer' }}>
+              {saving ? '保存中...' : '追加する'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  )
+}
+
 export default function CalendarPage() {
   const now = new Date()
   const [view, setView] = useState<View>('month')
@@ -30,6 +162,7 @@ export default function CalendarPage() {
   const [selectedDay, setSelectedDay] = useState(now.getDate())
   const [events, setEvents] = useState<CalEvent[]>([])
   const [loading, setLoading] = useState(true)
+  const [showAddModal, setShowAddModal] = useState(false)
 
   const todayStr = toDateStr(now.getFullYear(), now.getMonth(), now.getDate())
   const currentHour = now.getHours()
@@ -64,6 +197,11 @@ export default function CalendarPage() {
   }
   const goToDay = (day: number) => { setSelectedDay(day); setView('day') }
 
+  const handleEventSaved = (ev: CalEvent) => {
+    setEvents(prev => [...prev, ev])
+    setShowAddModal(false)
+  }
+
   // Build calendar grid
   const firstDOW = new Date(year, month, 1).getDay() // 0=Sun
   const daysInMonth = new Date(year, month + 1, 0).getDate()
@@ -94,6 +232,8 @@ export default function CalendarPage() {
   const todayDay = now.getDate()
   const isCurrentMonth = year === now.getFullYear() && month === now.getMonth()
 
+  const addDefaultDate = toDateStr(year, month, selectedDay)
+
   return (
     <div style={{ ...(view === 'day' ? { height: '100%' } : { minHeight: '100%' }), background: 'var(--bg)', display: 'flex', flexDirection: 'column' }}>
 
@@ -104,7 +244,10 @@ export default function CalendarPage() {
             <p style={{ fontSize: 17, fontWeight: 600, color: 'var(--text)' }}>{year}年 {month + 1}月</p>
             <button onClick={nextMonth} style={{ background: 'none', border: 'none', color: 'var(--text-muted)', fontSize: 22, cursor: 'pointer', padding: '0 6px', lineHeight: 1 }}>›</button>
           </div>
-          <button onClick={goToToday} style={{ background: 'var(--accent)', color: '#1C1205', border: 'none', borderRadius: 10, padding: '5px 12px', fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>今日</button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <button onClick={() => setShowAddModal(true)} style={{ width: 32, height: 32, borderRadius: '50%', background: 'var(--accent)', border: 'none', color: '#1C1205', fontSize: 20, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', lineHeight: 1 }}>+</button>
+            <button onClick={goToToday} style={{ background: 'var(--surface-elevated)', color: 'var(--text)', border: '1px solid var(--border)', borderRadius: 10, padding: '5px 12px', fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>今日</button>
+          </div>
         </div>
 
         <div style={{ display: 'flex', background: 'var(--surface-elevated)', borderRadius: 10, padding: 3 }}>
@@ -228,6 +371,14 @@ export default function CalendarPage() {
           })}
           <div style={{ height: 40 }} />
         </div>
+      )}
+
+      {showAddModal && (
+        <AddEventModal
+          defaultDate={addDefaultDate}
+          onClose={() => setShowAddModal(false)}
+          onSaved={handleEventSaved}
+        />
       )}
     </div>
   )

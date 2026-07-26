@@ -2,10 +2,43 @@
 import { useState, useRef, useEffect } from 'react'
 import MarkdownMessage from '@/components/MarkdownMessage'
 
-type Message = { role: 'ai' | 'user'; text: string; time: string }
+type MeetingEntry = { name: string; icon: string; content: string }
+type Message = {
+  role: 'ai' | 'user'
+  text: string
+  time: string
+  meetingLog?: MeetingEntry[]
+  suggestNewGoal?: boolean
+  routingName?: string
+}
 
 function currentTime() {
   return new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' })
+}
+
+function MeetingLogCard({ log }: { log: MeetingEntry[] }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <div style={{ marginTop: 10 }}>
+      <button
+        onClick={() => setOpen(o => !o)}
+        style={{ display: 'flex', alignItems: 'center', gap: 6, background: 'var(--surface-elevated)', border: '1px solid var(--border)', borderRadius: 10, padding: '6px 12px', fontSize: 12, color: 'var(--text-muted)', cursor: 'pointer' }}
+      >
+        <span>🤝 チームの会議ログ</span>
+        <span style={{ fontSize: 10 }}>{open ? '▲' : '▼'}</span>
+      </button>
+      {open && (
+        <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 8 }}>
+          {log.map((entry, i) => (
+            <div key={i} style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 12, padding: '10px 14px' }}>
+              <p style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 4 }}>{entry.icon} {entry.name}</p>
+              <p style={{ fontSize: 13, color: 'var(--text)', lineHeight: 1.6, margin: 0 }}>{entry.content}</p>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
 }
 
 export default function SoaPage() {
@@ -13,6 +46,7 @@ export default function SoaPage() {
   const [messages, setMessages] = useState<Message[]>([])
   const [conversationId, setConversationId] = useState<string | null>(null)
   const [streaming, setStreaming] = useState(false)
+  const [consultingTeam, setConsultingTeam] = useState(false)
   const [aiName, setAiName] = useState('凪')
   const [idealSelf, setIdealSelf] = useState('')
   const bottomRef = useRef<HTMLDivElement>(null)
@@ -23,12 +57,51 @@ export default function SoaPage() {
     const ideal = sessionStorage.getItem('ideal_self_statement') ?? ''
     setAiName(name)
     setIdealSelf(ideal)
-    setMessages([{ role: 'ai', text: 'おはよう。今日はどんな日にしたい？', time: currentTime() }])
+
+    const today = new Date().toISOString().split('T')[0]
+    const hour = new Date().getHours()
+
+    // 夜まとめ（20:00以降・当日未取得）
+    const eveningDate = localStorage.getItem('vision_evening_date')
+    if (hour >= 20 && eveningDate !== today) {
+      setMessages([{ role: 'ai', text: '今日の振り返りをまとめてるよ...', time: currentTime() }])
+      fetch('/api/v1/batch/evening')
+        .then(r => r.json())
+        .then(data => {
+          const text = data.summary || '今日もお疲れさま。また明日。'
+          localStorage.setItem('vision_evening_date', today)
+          setMessages([{ role: 'ai', text, time: currentTime() }])
+        })
+        .catch(() => {
+          setMessages([{ role: 'ai', text: '今日はどんな一日だった？', time: currentTime() }])
+        })
+      return
+    }
+
+    // 朝ブリーフィング（当日未取得）
+    const briefingDate = localStorage.getItem('vision_briefing_date')
+    if (briefingDate === today) {
+      const cached = localStorage.getItem('vision_briefing_text')
+      setMessages([{ role: 'ai', text: cached ?? 'おはよう。今日はどんな日にしたい？', time: currentTime() }])
+    } else {
+      setMessages([{ role: 'ai', text: '今日のブリーフィングを準備してる...', time: currentTime() }])
+      fetch('/api/v1/batch/morning')
+        .then(r => r.json())
+        .then(data => {
+          const text = data.briefing || 'おはよう。今日はどんな日にしたい？'
+          localStorage.setItem('vision_briefing_date', today)
+          localStorage.setItem('vision_briefing_text', text)
+          setMessages([{ role: 'ai', text, time: currentTime() }])
+        })
+        .catch(() => {
+          setMessages([{ role: 'ai', text: 'おはよう。今日はどんな日にしたい？', time: currentTime() }])
+        })
+    }
   }, [])
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [messages])
+  }, [messages, consultingTeam])
 
   const handleSend = async () => {
     const text = input.trim()
@@ -37,12 +110,16 @@ export default function SoaPage() {
     setInput('')
     if (textareaRef.current) textareaRef.current.style.height = 'auto'
     setStreaming(true)
+    setConsultingTeam(false)
 
     const userMsg: Message = { role: 'user', text, time: currentTime() }
     setMessages((prev) => [...prev, userMsg])
 
     const aiTime = currentTime()
     setMessages((prev) => [...prev, { role: 'ai', text: '', time: aiTime }])
+
+    let pendingMeetingLog: MeetingEntry[] | undefined
+    let pendingRoutingName: string | undefined
 
     try {
       const res = await fetch('/api/v1/chat', {
@@ -67,15 +144,34 @@ export default function SoaPage() {
           if (!line.startsWith('data: ')) continue
           try {
             const event = JSON.parse(line.slice(6))
-            if (event.type === 'delta') {
+            if (event.type === 'meeting') {
+              setConsultingTeam(true)
+            } else if (event.type === 'routing') {
+              pendingRoutingName = event.target
+            } else if (event.type === 'delta') {
+              setConsultingTeam(false)
               aiText += event.content
               setMessages((prev) => {
                 const next = [...prev]
-                next[next.length - 1] = { role: 'ai', text: aiText, time: aiTime }
+                next[next.length - 1] = { role: 'ai', text: aiText, time: aiTime, routingName: pendingRoutingName }
                 return next
               })
-            } else if (event.type === 'done' && event.conversation_id) {
-              setConversationId(event.conversation_id)
+            } else if (event.type === 'done') {
+              if (event.conversation_id) setConversationId(event.conversation_id)
+              if (event.side_effects?.meeting_log) pendingMeetingLog = event.side_effects.meeting_log
+              const suggestNewGoal = event.side_effects?.suggest_new_goal ?? false
+              setMessages((prev) => {
+                const next = [...prev]
+                next[next.length - 1] = {
+                  role: 'ai',
+                  text: aiText,
+                  time: aiTime,
+                  meetingLog: pendingMeetingLog,
+                  suggestNewGoal,
+                  routingName: pendingRoutingName,
+                }
+                return next
+              })
             }
           } catch { /* skip */ }
         }
@@ -88,6 +184,7 @@ export default function SoaPage() {
       })
     } finally {
       setStreaming(false)
+      setConsultingTeam(false)
     }
   }
 
@@ -120,10 +217,25 @@ export default function SoaPage() {
             <div key={i} style={{ maxWidth: 680, margin: '0 auto 28px', padding: '0 24px', display: 'flex', gap: 14, alignItems: 'flex-start' }}>
               <div style={{ width: 28, height: 28, borderRadius: '50%', background: 'var(--surface-elevated)', border: '1px solid var(--border)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 13, fontWeight: 700, color: 'var(--accent-light)', flexShrink: 0, marginTop: 2 }}>{aiName}</div>
               <div style={{ flex: 1 }}>
+                {msg.routingName && (
+                  <p style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 4 }}>
+                    → <span style={{ color: 'var(--accent-light)' }}>{msg.routingName}</span> が答えます
+                  </p>
+                )}
                 {msg.text
                   ? <MarkdownMessage text={msg.text} />
                   : <span style={{ color: 'var(--text-muted)', fontSize: 16 }}>…</span>
                 }
+                {msg.meetingLog && msg.meetingLog.length > 0 && (
+                  <MeetingLogCard log={msg.meetingLog} />
+                )}
+                {msg.suggestNewGoal && (
+                  <div style={{ marginTop: 10 }}>
+                    <a href="/goals/new" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, background: 'var(--accent)', color: '#1C1205', borderRadius: 10, padding: '7px 14px', fontSize: 13, fontWeight: 600, textDecoration: 'none' }}>
+                      + 新しいゴールを追加 →
+                    </a>
+                  </div>
+                )}
                 <p style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 6 }}>{msg.time}</p>
               </div>
             </div>
@@ -138,6 +250,20 @@ export default function SoaPage() {
             </div>
           )
         )}
+
+        {/* チームが相談中バナー */}
+        {consultingTeam && (
+          <div style={{ maxWidth: 680, margin: '0 auto 16px', padding: '0 24px' }}>
+            <div style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 14, padding: '12px 16px', display: 'flex', alignItems: 'center', gap: 10 }}>
+              <span style={{ fontSize: 16 }}>🤝</span>
+              <div>
+                <p style={{ fontSize: 13, fontWeight: 600, color: 'var(--text)', margin: 0 }}>チームが相談中...</p>
+                <p style={{ fontSize: 11, color: 'var(--text-muted)', margin: 0, marginTop: 2 }}>各専門AIから意見を集めています</p>
+              </div>
+            </div>
+          </div>
+        )}
+
         <div ref={bottomRef} />
       </div>
 
