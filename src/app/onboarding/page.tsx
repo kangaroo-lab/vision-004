@@ -38,8 +38,8 @@ export default function OnboardingNaming() {
       const data = await res.json()
       setAiName(data.ai_name)
       setAiReading(data.ai_reading)
-      sessionStorage.setItem('ai_name', data.ai_name)
-      sessionStorage.setItem('ai_reading', data.ai_reading)
+      localStorage.setItem('ai_name', data.ai_name)
+      localStorage.setItem('ai_reading', data.ai_reading)
       setState('ready')
     } catch (err) {
       setError(err instanceof Error ? err.message : 'エラーが発生しました')

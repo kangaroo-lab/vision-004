@@ -1,5 +1,5 @@
 'use client'
-import { useState, useRef, useEffect } from 'react'
+import { useState, useRef, useEffect, use } from 'react'
 import { useRouter } from 'next/navigation'
 import MarkdownMessage from '@/components/MarkdownMessage'
 
@@ -8,7 +8,10 @@ type SideEffects =
   | { type: 'finance'; saved: number; transactions: Array<{ type: string; amount: number; category: string }> }
   | null
 
-type ChatMessage = { role: 'ai' | 'user'; text: string; time: string; sideEffects?: SideEffects }
+type SourceItem = { title: string; url: string }
+type EvalResult = { confidence: 'medium' | 'low'; reason: string }
+
+type ChatMessage = { role: 'ai' | 'user'; text: string; time: string; sideEffects?: SideEffects; sources?: SourceItem[]; eval?: EvalResult; suggestNewGoal?: string }
 
 type RoomInfo = {
   id: string
@@ -19,6 +22,7 @@ type RoomInfo = {
   agent_name: string
   icon: string
   color: string
+  conversation_id: string | null
 }
 
 function SideEffectsCard({ effects, color }: { effects: NonNullable<SideEffects>; color: string }) {
@@ -52,7 +56,8 @@ function currentTime() {
   return new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' })
 }
 
-export default function RoomPage({ params }: { params: { id: string } }) {
+export default function RoomPage({ params }: { params: Promise<{ id: string }> }) {
+  const { id: roomId } = use(params)
   const router = useRouter()
   const [room, setRoom] = useState<RoomInfo | null>(null)
   const [loadError, setLoadError] = useState(false)
@@ -64,18 +69,19 @@ export default function RoomPage({ params }: { params: { id: string } }) {
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
   useEffect(() => {
-    fetch(`/api/v1/rooms/${params.id}`)
+    fetch(`/api/v1/rooms/${roomId}`)
       .then(r => r.json())
       .then(async data => {
         if (data.error) { setLoadError(true); return }
         setRoom(data)
 
-        // 以前の会話履歴を復元
-        const storedConvId = localStorage.getItem(`vision_conv_${params.id}`)
-        if (storedConvId) {
-          setConversationId(storedConvId)
+        // APIから返ってきたconversation_idを優先（Soa会議ログ含む）
+        const convId = data.conversation_id ?? localStorage.getItem(`vision_conv_${roomId}`)
+        if (convId) {
+          setConversationId(convId)
+          localStorage.setItem(`vision_conv_${roomId}`, convId)
           try {
-            const histRes = await fetch(`/api/v1/conversations/${storedConvId}`)
+            const histRes = await fetch(`/api/v1/conversations/${convId}`)
             if (histRes.ok) {
               const histData = await histRes.json()
               if (histData.messages?.length) {
@@ -98,7 +104,7 @@ export default function RoomPage({ params }: { params: { id: string } }) {
         }])
       })
       .catch(() => setLoadError(true))
-  }, [params.id])
+  }, [roomId])
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -134,6 +140,8 @@ export default function RoomPage({ params }: { params: { id: string } }) {
       const decoder = new TextDecoder()
       let buffer = ''
       let aiText = ''
+      let pendingSources: SourceItem[] | undefined
+      let pendingEval: EvalResult | undefined
 
       while (true) {
         const { done, value } = await reader.read()
@@ -145,7 +153,17 @@ export default function RoomPage({ params }: { params: { id: string } }) {
           if (!line.startsWith('data: ')) continue
           try {
             const event = JSON.parse(line.slice(6))
-            if (event.type === 'delta') {
+            if (event.type === 'searching') {
+              setMessages(prev => {
+                const next = [...prev]
+                next[next.length - 1] = { role: 'ai', text: `🔍 「${event.query}」を検索中...`, time: aiTime }
+                return next
+              })
+            } else if (event.type === 'sources') {
+              pendingSources = event.items
+            } else if (event.type === 'eval') {
+              pendingEval = { confidence: event.confidence, reason: event.reason }
+            } else if (event.type === 'delta') {
               aiText += event.content
               setMessages(prev => {
                 const next = [...prev]
@@ -155,15 +173,18 @@ export default function RoomPage({ params }: { params: { id: string } }) {
             } else if (event.type === 'done') {
               if (event.conversation_id) {
                 setConversationId(event.conversation_id)
-                localStorage.setItem(`vision_conv_${params.id}`, event.conversation_id)
+                localStorage.setItem(`vision_conv_${roomId}`, event.conversation_id)
               }
-              if (event.side_effects) {
-                setMessages(prev => {
-                  const next = [...prev]
-                  next[next.length - 1] = { ...next[next.length - 1], sideEffects: event.side_effects }
-                  return next
-                })
-              }
+              setMessages(prev => {
+                const next = [...prev]
+                const last = { ...next[next.length - 1] }
+                if (event.side_effects) last.sideEffects = event.side_effects
+                if (event.side_effects?.suggest_new_goal) last.suggestNewGoal = String(event.side_effects.suggest_new_goal)
+                if (pendingSources) last.sources = pendingSources
+                if (pendingEval) last.eval = pendingEval
+                next[next.length - 1] = last
+                return next
+              })
             }
           } catch { /* skip */ }
         }
@@ -215,7 +236,7 @@ export default function RoomPage({ params }: { params: { id: string } }) {
           <p style={{ fontSize: 11, color: '#4ADE80' }}>● オンライン</p>
         </div>
         <button
-          onClick={() => router.push(`/rooms/${params.id}/domain`)}
+          onClick={() => router.push(`/rooms/${roomId}/domain`)}
           style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 10, padding: '6px 12px', fontSize: 12, color: 'var(--accent-light)', cursor: 'pointer', flexShrink: 0 }}
         >
           詳細 →
@@ -231,12 +252,37 @@ export default function RoomPage({ params }: { params: { id: string } }) {
                 <div style={{ width: 32, height: 32, borderRadius: '50%', background: `${room.color}25`, border: `1.5px solid ${room.color}60`, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 16, flexShrink: 0 }}>
                   {room.icon}
                 </div>
-                <div style={{ flex: 1, paddingTop: 6 }}>
+                <div style={{ flex: 1, paddingTop: 6, minWidth: 0 }}>
                   {msg.text
                     ? <MarkdownMessage text={msg.text} />
                     : <span style={{ color: 'var(--text-muted)', fontSize: 16 }}>…</span>
                   }
                   {msg.sideEffects && <SideEffectsCard effects={msg.sideEffects} color={room.color} />}
+                  {msg.sources && msg.sources.length > 0 && (
+                    <div style={{ marginTop: 10, padding: '10px 12px', background: 'var(--surface-elevated)', borderRadius: 12, borderLeft: `2px solid ${room.color}` }}>
+                      <p style={{ fontSize: 10, color: 'var(--text-muted)', marginBottom: 6, letterSpacing: '0.06em' }}>参考リンク</p>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                        {msg.sources.map((s, si) => (
+                          <a key={si} href={s.url} target="_blank" rel="noopener noreferrer" style={{ fontSize: 12, color: room.color, textDecoration: 'none', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'block' }}>
+                            ↗ {s.title || s.url}
+                          </a>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  {msg.eval && (
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5, marginTop: 8, background: msg.eval.confidence === 'low' ? '#F8717120' : '#FACC1520', border: `1px solid ${msg.eval.confidence === 'low' ? '#F8717160' : '#FACC1560'}`, borderRadius: 8, padding: '3px 9px' }}>
+                      <span style={{ fontSize: 11 }}>{msg.eval.confidence === 'low' ? '🔴' : '🟡'}</span>
+                      <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>要確認{msg.eval.reason ? `・${msg.eval.reason}` : ''}</span>
+                    </div>
+                  )}
+                  {msg.suggestNewGoal && (
+                    <div style={{ marginTop: 10 }}>
+                      <a href={'/goals/new' + (msg.suggestNewGoal ? '?goal=' + encodeURIComponent(msg.suggestNewGoal) : '')} style={{ display: 'inline-flex', alignItems: 'center', gap: 6, background: 'var(--accent)', color: '#1C1205', borderRadius: 10, padding: '7px 14px', fontSize: 13, fontWeight: 600, textDecoration: 'none' }}>
+                        + 新しいゴールを追加 →
+                      </a>
+                    </div>
+                  )}
                   <p style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 6 }}>{msg.time}</p>
                 </div>
               </div>

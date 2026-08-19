@@ -233,5 +233,71 @@ export async function GET(
     })
   }
 
+  // ── STUDY / CUSTOM ───────────────────────────────────────
+  if (domain === 'study' || domain === 'custom') {
+    // 対象ゴールを取得
+    const { data: goals } = await supabase
+      .from('goals')
+      .select('id, title')
+      .eq('user_id', user.id)
+      .eq('domain', domain)
+      .order('created_at', { ascending: false })
+
+    const goalIds = (goals ?? []).map(g => g.id)
+    const primaryGoal = goals?.[0]
+
+    // todos（学習タスク）
+    const { data: todos } = goalIds.length
+      ? await supabase
+          .from('todos')
+          .select('id, title, completed, due_date, created_at')
+          .eq('user_id', user.id)
+          .in('goal_id', goalIds)
+          .order('due_date', { ascending: true })
+          .limit(20)
+      : { data: [] }
+
+    const allTodos = todos ?? []
+    const completedCount = allTodos.filter(t => t.completed).length
+    const pendingCount = allTodos.filter(t => !t.completed).length
+
+    // 直近のカレンダー予定
+    const today = now.toISOString().split('T')[0]
+    const { data: events } = goalIds.length
+      ? await supabase
+          .from('calendar_events')
+          .select('id, title, date, start_time, end_time')
+          .eq('user_id', user.id)
+          .in('goal_id', goalIds)
+          .gte('date', today)
+          .order('date', { ascending: true })
+          .limit(10)
+      : { data: [] }
+
+    return NextResponse.json({
+      domain,
+      goal_title: primaryGoal?.title ?? '',
+      summary: {
+        total_todos: allTodos.length,
+        completed: completedCount,
+        pending: pendingCount,
+        completion_rate: allTodos.length > 0 ? Math.round((completedCount / allTodos.length) * 100) : 0,
+      },
+      todos: allTodos.map(t => ({
+        id: t.id,
+        title: t.title,
+        completed: t.completed,
+        due_date: t.due_date,
+      })),
+      upcoming_events: (events ?? []).map(e => ({
+        id: e.id,
+        title: e.title,
+        date: e.date,
+        start_time: e.start_time,
+        end_time: e.end_time,
+      })),
+    })
+  }
+
   return NextResponse.json({ error: { code: 'NOT_FOUND', message: 'ドメインが見つかりません' } }, { status: 404 })
 }

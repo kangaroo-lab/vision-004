@@ -1,13 +1,17 @@
 'use client'
-import { useState, useEffect } from 'react'
+import { useState, useEffect, use } from 'react'
 import { useRouter } from 'next/navigation'
 
 type RoomInfo = {
+  id: string
+  title: string
   domain: string
   domain_label: string
+  agent_id: string | null
   agent_name: string
   icon: string
   color: string
+  system_prompt: string | null
 }
 
 type FinanceData = {
@@ -16,33 +20,59 @@ type FinanceData = {
   categories: Array<{ name: string; budget: number; actual: number; color: string }>
 }
 
-type FitnessData = {
-  summary: { this_week: number; week_goal: number; streak: number; this_month: number; month_goal: number }
-  weekly: Array<{ week: string; count: number; goal: number }>
-  categories: Array<{ name: string; sessions: number; color: string }>
-  recent_logs: Array<{ date: string; menu: string; volume: string }>
-}
-
-export default function DomainPage({ params }: { params: { id: string } }) {
+export default function DomainPage({ params }: { params: Promise<{ id: string }> }) {
+  const { id: roomId } = use(params)
   const router = useRouter()
   const [room, setRoom] = useState<RoomInfo | null>(null)
-  const [domainData, setDomainData] = useState<FinanceData | FitnessData | null>(null)
+  const [domainData, setDomainData] = useState<FinanceData | null>(null)
   const [loading, setLoading] = useState(true)
+  const [promptExpanded, setPromptExpanded] = useState(false)
+  const [editingPrompt, setEditingPrompt] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [saveMsg, setSaveMsg] = useState('')
 
   useEffect(() => {
-    fetch(`/api/v1/rooms/${params.id}`)
+    fetch(`/api/v1/rooms/${roomId}`)
       .then(r => r.json())
       .then(async data => {
-        if (data.error) return
+        if (data.error) { setLoading(false); return }
         setRoom(data)
-        const stats = await fetch(`/api/v1/domain/${data.domain}`).then(r => r.json())
-        setDomainData(stats)
+        setEditingPrompt(data.system_prompt ?? '')
+        if (data.domain === 'finance') {
+          const stats = await fetch(`/api/v1/domain/finance`).then(r => r.json())
+          setDomainData(stats)
+        }
       })
+      .catch(() => {})
       .finally(() => setLoading(false))
-  }, [params.id])
+  }, [roomId])
 
   const now = new Date()
   const monthLabel = `${now.getFullYear()}年${now.getMonth() + 1}月`
+
+  const handleSavePrompt = async () => {
+    if (!room?.agent_id) return
+    setSaving(true)
+    setSaveMsg('')
+    try {
+      const res = await fetch(`/api/v1/agents/${room.agent_id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ system_prompt: editingPrompt }),
+      })
+      if (res.ok) {
+        setRoom(prev => prev ? { ...prev, system_prompt: editingPrompt } : prev)
+        setSaveMsg('保存しました')
+      } else {
+        setSaveMsg('保存に失敗しました')
+      }
+    } catch {
+      setSaveMsg('保存に失敗しました')
+    } finally {
+      setSaving(false)
+      setTimeout(() => setSaveMsg(''), 3000)
+    }
+  }
 
   if (loading) {
     return (
@@ -74,7 +104,7 @@ export default function DomainPage({ params }: { params: { id: string } }) {
 
       {/* ── FINANCE ── */}
       {room.domain === 'finance' && (() => {
-        const data = domainData as FinanceData | null
+        const data = domainData
         const cur = data?.current ?? { income: 0, expense: 0, savings_rate: 0 }
         const monthly = data?.monthly ?? []
         const categories = data?.categories ?? []
@@ -85,7 +115,7 @@ export default function DomainPage({ params }: { params: { id: string } }) {
             <div style={{ padding: '40px 16px', textAlign: 'center' }}>
               <p style={{ fontSize: 14, color: 'var(--text-muted)', lineHeight: 1.8 }}>
                 まだ収支データがないよ。<br />
-                燈に「今月の収入は○万円」と話しかけて記録しよう。
+                {room.agent_name}に「今月の収入は○万円」と話しかけて記録しよう。
               </p>
             </div>
           )
@@ -93,7 +123,6 @@ export default function DomainPage({ params }: { params: { id: string } }) {
 
         return (
           <div style={{ padding: '16px' }}>
-            {/* summary cards */}
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 8, marginBottom: 20 }}>
               {[
                 { label: '収入', value: `¥${(cur.income / 10000).toFixed(0)}万`, color: '#4ADE80' },
@@ -107,7 +136,6 @@ export default function DomainPage({ params }: { params: { id: string } }) {
               ))}
             </div>
 
-            {/* monthly chart */}
             {monthly.length > 0 && (
               <div style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 16, padding: '16px', marginBottom: 16 }}>
                 <p style={{ fontSize: 13, fontWeight: 600, color: 'var(--text)', marginBottom: 14 }}>月次収支</p>
@@ -132,7 +160,6 @@ export default function DomainPage({ params }: { params: { id: string } }) {
               </div>
             )}
 
-            {/* category breakdown */}
             {categories.length > 0 && (
               <div style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 16, padding: '16px' }}>
                 <p style={{ fontSize: 13, fontWeight: 600, color: 'var(--text)', marginBottom: 14 }}>カテゴリ別</p>
@@ -164,117 +191,85 @@ export default function DomainPage({ params }: { params: { id: string } }) {
         )
       })()}
 
-      {/* ── FITNESS ── */}
-      {room.domain === 'fitness' && (() => {
-        const data = domainData as FitnessData | null
-        const summary = data?.summary ?? { this_week: 0, week_goal: 3, streak: 0, this_month: 0, month_goal: 12 }
-        const weekly = data?.weekly ?? []
-        const categories = data?.categories ?? []
-        const recentLogs = data?.recent_logs ?? []
+      {/* ── GENERIC AGENT PROFILE (finance 以外) ── */}
+      {room.domain !== 'finance' && (
+        <div style={{ padding: '16px', display: 'flex', flexDirection: 'column', gap: 14 }}>
 
-        if (!data || (summary.this_month === 0 && recentLogs.length === 0)) {
-          return (
-            <div style={{ padding: '40px 16px', textAlign: 'center' }}>
-              <p style={{ fontSize: 14, color: 'var(--text-muted)', lineHeight: 1.8 }}>
-                まだトレーニング記録がないよ。<br />
-                颯に「今日の筋トレ記録して」と話しかけてみよう。
-              </p>
-            </div>
-          )
-        }
-
-        return (
-          <div style={{ padding: '16px' }}>
-            {/* summary cards */}
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 8, marginBottom: 20 }}>
-              {[
-                { label: '今週', value: `${summary.this_week}/${summary.week_goal}回`, color: '#4ADE80' },
-                { label: '連続', value: `${summary.streak}日`, color: '#FACC15' },
-                { label: '今月', value: `${summary.this_month}/${summary.month_goal}回`, color: '#60A5FA' },
-              ].map(card => (
-                <div key={card.label} style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 14, padding: '12px 10px', textAlign: 'center' }}>
-                  <p style={{ fontSize: 18, fontWeight: 700, color: card.color }}>{card.value}</p>
-                  <p style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 4 }}>{card.label}</p>
+          {/* agent identity card */}
+          <div style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 18, overflow: 'hidden' }}>
+            <div style={{ height: 3, background: room.color }} />
+            <div style={{ padding: '18px 16px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 12 }}>
+                <div style={{ width: 52, height: 52, borderRadius: 16, background: room.color + '22', border: `1.5px solid ${room.color}55`, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 24, flexShrink: 0 }}>
+                  {room.icon}
                 </div>
-              ))}
-            </div>
-
-            {/* weekly chart */}
-            {weekly.length > 0 && (
-              <div style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 16, padding: '16px', marginBottom: 16 }}>
-                <p style={{ fontSize: 13, fontWeight: 600, color: 'var(--text)', marginBottom: 14 }}>週別トレーニング回数</p>
-                <div style={{ display: 'flex', alignItems: 'flex-end', gap: 6, height: 72 }}>
-                  {weekly.map((w, i) => {
-                    const isLast = i === weekly.length - 1
-                    const h = Math.max((w.count / w.goal) * 72, w.count > 0 ? 6 : 0)
-                    const full = w.count >= w.goal
-                    return (
-                      <div key={w.week} style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4 }}>
-                        <div style={{ width: '70%', height: h, background: isLast ? '#4ADE80' : full ? '#4ADE8070' : '#4ADE8030', borderRadius: '4px 4px 0 0', position: 'relative' }}>
-                          {full && !isLast && <div style={{ position: 'absolute', top: -8, left: '50%', transform: 'translateX(-50%)', fontSize: 8, color: '#4ADE80' }}>✓</div>}
-                        </div>
-                        <p style={{ fontSize: 9, color: isLast ? 'var(--text)' : 'var(--text-muted)' }}>{w.week}</p>
-                      </div>
-                    )
-                  })}
-                </div>
-                <p style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 8 }}>目標: 週{summary.week_goal}回</p>
-              </div>
-            )}
-
-            {/* muscle group */}
-            {categories.length > 0 && (
-              <div style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 16, padding: '16px', marginBottom: 16 }}>
-                <p style={{ fontSize: 13, fontWeight: 600, color: 'var(--text)', marginBottom: 14 }}>部位別トレーニング（今月）</p>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                  {categories.map(cat => {
-                    const maxSessions = Math.max(...categories.map(c => c.sessions), 1)
-                    const pct = (cat.sessions / maxSessions) * 100
-                    return (
-                      <div key={cat.name}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
-                          <span style={{ fontSize: 12, color: 'var(--text)' }}>{cat.name}</span>
-                          <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>{cat.sessions}回</span>
-                        </div>
-                        <div style={{ height: 5, background: 'var(--surface-elevated)', borderRadius: 3, overflow: 'hidden' }}>
-                          <div style={{ height: '100%', width: `${pct}%`, background: cat.color, borderRadius: 3 }} />
-                        </div>
-                      </div>
-                    )
-                  })}
+                <div>
+                  <p style={{ fontSize: 18, fontWeight: 700, color: 'var(--text)' }}>{room.agent_name}</p>
+                  <p style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>{room.domain_label}ドメイン</p>
                 </div>
               </div>
-            )}
+              <div style={{ background: 'var(--bg)', borderRadius: 12, padding: '10px 12px' }}>
+                <p style={{ fontSize: 10, color: 'var(--text-muted)', marginBottom: 4, letterSpacing: '0.08em' }}>担当ゴール</p>
+                <p style={{ fontSize: 13, color: 'var(--text)', fontWeight: 500 }}>{room.title}</p>
+              </div>
+            </div>
+          </div>
 
-            {/* recent logs */}
-            {recentLogs.length > 0 && (
-              <div style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 16, padding: '16px' }}>
-                <p style={{ fontSize: 13, fontWeight: 600, color: 'var(--text)', marginBottom: 14 }}>直近のログ</p>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                  {recentLogs.map((log, i) => (
-                    <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                      <div style={{ width: 32, height: 32, borderRadius: 10, background: '#4ADE8022', border: '1px solid #4ADE8055', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 14, flexShrink: 0 }}>✅</div>
-                      <div style={{ flex: 1 }}>
-                        <p style={{ fontSize: 13, fontWeight: 500, color: 'var(--text)' }}>{log.menu}</p>
-                        {log.volume && <p style={{ fontSize: 10, color: 'var(--text-muted)' }}>{log.volume}</p>}
-                      </div>
-                      <p style={{ fontSize: 10, color: 'var(--text-muted)', flexShrink: 0 }}>{log.date}</p>
-                    </div>
-                  ))}
+          {/* chat button */}
+          <button
+            onClick={() => router.push(`/rooms/${room.id}`)}
+            style={{ width: '100%', background: room.color, border: 'none', borderRadius: 14, padding: '14px 0', fontSize: 15, fontWeight: 700, color: '#1C1205', cursor: 'pointer' }}
+          >
+            {room.agent_name}とチャットを始める →
+          </button>
+
+          {/* system prompt editor */}
+          <div style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 16, overflow: 'hidden' }}>
+            <button
+              onClick={() => setPromptExpanded(p => !p)}
+              style={{ width: '100%', background: 'none', border: 'none', padding: '14px 16px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', cursor: 'pointer' }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <span style={{ fontSize: 14 }}>🧠</span>
+                <p style={{ fontSize: 13, fontWeight: 600, color: 'var(--text)' }}>AIへの指示（システムプロンプト）</p>
+              </div>
+              <span style={{ fontSize: 12, color: 'var(--text-muted)', transform: promptExpanded ? 'rotate(180deg)' : 'none', transition: 'transform 0.2s' }}>▼</span>
+            </button>
+
+            {promptExpanded && (
+              <div style={{ padding: '0 16px 16px' }}>
+                <p style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 10, lineHeight: 1.6 }}>
+                  このエージェントへの指示を編集できます。専門知識・口調・重視してほしいことなどを追記してください。
+                </p>
+                <textarea
+                  value={editingPrompt}
+                  onChange={e => setEditingPrompt(e.target.value)}
+                  style={{
+                    width: '100%', minHeight: 200, background: 'var(--bg)', border: '1px solid var(--border)',
+                    borderRadius: 12, padding: '12px', fontSize: 12, color: 'var(--text)',
+                    resize: 'vertical', fontFamily: 'inherit', lineHeight: 1.7, boxSizing: 'border-box',
+                  }}
+                  placeholder="例: TOEIC 990点保持者のように答えてください。問題演習では解説を丁寧に。英語での回答も可。"
+                />
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 10 }}>
+                  <button
+                    onClick={handleSavePrompt}
+                    disabled={saving || !room.agent_id}
+                    style={{
+                      background: saving ? 'var(--surface-elevated)' : room.color,
+                      border: 'none', borderRadius: 10, padding: '10px 20px',
+                      fontSize: 13, fontWeight: 700, color: saving ? 'var(--text-muted)' : '#1C1205',
+                      cursor: saving ? 'not-allowed' : 'pointer',
+                    }}
+                  >
+                    {saving ? '保存中...' : '保存する'}
+                  </button>
+                  {saveMsg && <p style={{ fontSize: 12, color: saveMsg.includes('失敗') ? '#F87171' : '#4ADE80' }}>{saveMsg}</p>}
                 </div>
               </div>
             )}
           </div>
-        )
-      })()}
 
-      {/* ── OTHER DOMAINS ── */}
-      {room.domain !== 'finance' && room.domain !== 'fitness' && (
-        <div style={{ padding: '40px 16px', textAlign: 'center' }}>
-          <p style={{ fontSize: 14, color: 'var(--text-muted)', lineHeight: 1.8 }}>
-            {room.agent_name}と話して、記録を積み上げていこう。<br />
-            データが溜まるとここに可視化されます。
-          </p>
         </div>
       )}
     </div>

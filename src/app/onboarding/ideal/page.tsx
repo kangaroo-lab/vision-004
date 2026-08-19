@@ -26,8 +26,10 @@ export default function OnboardingIdeal() {
       })
       if (!res.ok) throw new Error('保存に失敗しました')
 
-      sessionStorage.setItem('ideal_self_statement', statement.trim())
-      router.push('/onboarding/plan')
+      const s = statement.trim()
+      localStorage.setItem('ideal_self_statement', s)
+      sessionStorage.setItem('ideal_self_statement', s)
+      router.push('/onboarding/schedule')
     } catch (err) {
       setError(err instanceof Error ? err.message : 'エラーが発生しました')
       setLoading(false)

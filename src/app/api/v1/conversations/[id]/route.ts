@@ -26,10 +26,10 @@ export async function GET(
 
   const { data: messages } = await supabase
     .from('messages')
-    .select('id, role, content, created_at')
+    .select('id, role, content, created_at, metadata')
     .eq('conversation_id', id)
     .order('created_at', { ascending: true })
-    .limit(30)
+    .limit(100)
 
   return NextResponse.json({ messages: messages ?? [] })
 }
