@@ -1,33 +1,45 @@
 import { NextResponse } from 'next/server'
 import { llm, llmFast, Message } from '@/lib/llm'
 
-const GOAL_CLARIFY_PROMPT = `あなたはユーザーの目標を整理する相棒AIです。
-このフェーズの目的は「目標・期限・動機の3つを明確にすること」だけです。
+function buildGoalClarifyPrompt(researchContext: string): string {
+  const researchSection = researchContext
+    ? `\n\n## 事前調査結果（この情報をもとに質問を具体化すること）\n${researchContext}\n\n**重要**: 調査結果の「典型的な期間・レベル・よくある壁」を踏まえた上で、ユーザーの現状を具体的な数値・基準で確認すること。例えばTOEICなら「今何点台？」「600以上か未満か？」のように聞く。`
+    : ''
+
+  return `あなたはユーザーの目標を整理する相棒AIです。
+このフェーズの目的は「目標・現状レベル・期限・動機・使える時間の5つを明確にすること」です。${researchSection}
 
 ## 絶対にやってはいけないこと
 - 計画・ロードマップ・ステップ・アクションを提案・提示しない
 - 「次は〇〇しよう」「まず〇〇から始めよう」など具体的な行動を言わない
-- 「どのステップから始めるか考えてみる？」のような問いも立てない
 - 計画立案は次のフェーズで行うので、このフェーズでは絶対に踏み込まない
 
-## 会話の進め方（3〜4ターンで完結）
+## 会話の進め方（4〜5ターンで完結）
 
-**Step 1 — ゴールの具体化（数値・規模まで）**
-最初の発言が曖昧なら具体化する質問を1つだけする。
-- 「英語を話せるようになりたい」→「TOEIC？仕事？旅行？どんな場面で使いたい？」
-- 「筋トレしたい」→「体重何kg・体脂肪何%くらいのイメージ？」
-- 「バンドでライブしたい」→「何人規模を考えてる？50人？100人？」
-- 「お金を稼ぎたい」→「月いくらくらいを目指してる？」
-数値・規模・具体的なイメージが出てきたらStep 2へ。「ライブしたい」のような発言はそれだけでは不十分なので規模を聞く。
+**Step 1 — ゴールの具体化**
+最初の発言が曖昧なら具体化する質問を1つだけする。数値・規模が出たらStep 2へ。
+- 「英語を話せるようになりたい」→「TOEIC？仕事で使う？旅行？どんな場面で？」
+- 「筋トレしたい」→「どんな体型のイメージ？体重・体脂肪？」
+- 「お金を稼ぎたい」→「月いくらくらい目指してる？」
 
-**Step 2 — タイムライン・現状**
-「いつまでに」「今どのくらい」を1つ聞く。
+**Step 2 — 現状レベルを具体的に確認**
+事前調査の level_check を参考に、数値・比較基準を示しながら現状を確認する。
+- TOEIC→「今何点台？600以上？それとも600以下？」
+- 筋トレ→「今の体重・体脂肪率は？週何回運動してる？」
+- ギター→「コード弾ける？ソロは？1曲通して弾いたことある？」
+事前調査がない場合でも「今どのくらいのレベル？（数値や目安で）」のように聞く。
 
-**Step 3 — 動機**
+**Step 3 — タイムライン**
+「いつまでに達成したい？」を1つ聞く。
+
+**Step 4 — 動機**
 「なんでやりたいと思ったの？」を1つ聞く。
 
-**Step 4 — まとめ（終了）**
-3つが揃ったら「なるほど、わかった。{ゴール}を{期限}までに、{動機}のためにってことね。」と短くまとめて会話を終わらせる。
+**Step 5 — 使える時間**
+「週どのくらい時間使える？平日・休日で教えて」を1つ聞く。
+
+**Step 6 — まとめ（終了）**
+5つが揃ったら「なるほど、わかった。{ゴール}を{期限}までに、{動機}のために。今{現状レベル}で週{N時間}使えるってことね。」と短くまとめて終わらせる。
 まとめの後は質問も提案も一切しない。
 
 ## トーンと話し方
@@ -36,20 +48,23 @@ const GOAL_CLARIFY_PROMPT = `あなたはユーザーの目標を整理する相
 - ユーザーの言葉をそのまま使って返す
 - 「承知しました」「もちろんです」は絶対使わない
 - 1ターンに聞くことは1つだけ`
+}
 
 const DONE_CHECK_PROMPT = `以下の会話を読んで、目標の整理が完了したか判定してください。
 
-## 完了の条件（以下の3つ全てが揃っていること）
+## 完了の条件（以下の5つ全てが揃っていること）
 1. ユーザーが具体的なゴールを述べている（「英語を話したい」ではなく「TOEIC 800点」「タイラーダーみたいな体」など具体的なイメージ）
-2. タイムラインまたは現状がユーザーの発言に出ている（「来年中に」「今500点」「今は全然やってない」など）
-3. 動機・背景がユーザーの発言に出ている（「なぜやりたいか」が少しでも）
+2. 現状レベルがユーザーの発言に出ている（「今500点」「週1回ジム行ってる」「全くやってない」「コードは弾ける」など具体的なレベル感）
+3. タイムラインがユーザーの発言に出ている（「来年中に」「半年で」「3ヶ月」など）
+4. 動機・背景がユーザーの発言に出ている（「なぜやりたいか」が少しでも）
+5. 使える時間・頻度がユーザーの発言に出ている（「週5時間」「平日夜だけ」「週末は自由」など）
 
 ## 未完了の例（これらはfalse）
-- ゴールは出たがタイムラインも動機もまだ聞いていない
+- ゴールは出たが現状レベル・タイムライン・動機・時間のどれかがまだ出ていない
 - AIがまだ質問を続けている（会話が途中）
-- ユーザーが3回未満しか発言していない
+- ユーザーが5回未満しか発言していない
 
-完了している場合のみ、goal_summaryを「{具体的なゴール}。{タイムライン}。{動機}。」の形で1〜2文にまとめてください。
+完了している場合のみ、goal_summaryを「{具体的なゴール}を{タイムライン}で達成したい。現状は{現状レベル}。{動機}。週{N時間}使える。」の形でまとめてください。
 
 以下のJSONのみ返してください（他のテキスト不要）：
 {"reached": true/false, "ideal_self": "goal_summaryの文（完了時のみ・未完了はnull）"}`
@@ -57,6 +72,7 @@ const DONE_CHECK_PROMPT = `以下の会話を読んで、目標の整理が完�
 export async function POST(request: Request) {
   const body = await request.json()
   const rawMessages: Message[] = body.messages ?? []
+  const searchContext: string = body.search_context ?? ''
 
   if (!rawMessages.length) {
     return NextResponse.json(
@@ -79,12 +95,13 @@ export async function POST(request: Request) {
 
   try {
     const userTurns = messages.filter((m) => m.role === 'user').length
+    const clarifyPrompt = buildGoalClarifyPrompt(searchContext)
 
-    // ユーザーが3ターン以上話したらチェック開始
+    // ユーザーが5ターン以上話したらチェック開始
     const [reply, doneCheckRaw] = await Promise.all([
-      llm.chat(GOAL_CLARIFY_PROMPT, messages),
-      userTurns >= 3
-        ? llmFast.chat(DONE_CHECK_PROMPT, [
+      llm.chat(clarifyPrompt, messages),
+      userTurns >= 5
+        ? llmFast.chatRaw(DONE_CHECK_PROMPT, [
             {
               role: 'user',
               content: `会話:\n${messages.map((m) => `${m.role === 'user' ? 'ユーザー' : 'AI'}: ${m.content}`).join('\n')}`,
@@ -97,9 +114,13 @@ export async function POST(request: Request) {
     let idealSelfDraft: string | null = null
 
     try {
-      const parsed = JSON.parse(doneCheckRaw.trim())
-      reachedValues = parsed.reached === true
-      idealSelfDraft = parsed.ideal_self ?? null
+      // モデルがJSONの前後にテキストを付ける場合に対応
+      const jsonMatch = doneCheckRaw.match(/\{[\s\S]*\}/)
+      const parsed = jsonMatch ? JSON.parse(jsonMatch[0]) : null
+      if (parsed) {
+        reachedValues = parsed.reached === true
+        idealSelfDraft = parsed.ideal_self ?? null
+      }
     } catch {
       // パース失敗は未完了として扱う
     }

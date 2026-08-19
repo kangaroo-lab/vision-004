@@ -6,14 +6,37 @@ type PlanState = 'analyzing' | 'questioning' | 'planning' | 'reviewing' | 'savin
 
 interface Challenge { name: string; gap: string; how_to_close: string }
 interface Question { id: string; question: string; why: string }
+interface DailyScheduleItem { time: string; task: string }
 interface TimelineItem {
   period: string
   date_range: string
+  focus?: string
   milestone: string
-  actions: string[]
+  actions?: string[]
+  daily_schedule?: DailyScheduleItem[]
+  weekly_target?: string
   key_service?: { name: string; how_to_use: string }
 }
 interface GoalAnalysis { final_goal: string; challenges: Challenge[] }
+interface TimeAllocation {
+  category: string
+  percentage: number
+  weekly_min: number
+  reason: string
+}
+interface DailyHabit {
+  title: string
+  category?: string
+  resource?: string
+  what_to_do?: string
+  daily_target?: string
+  phase_note?: string
+  detail?: string
+  frequency: string
+  duration_min: number
+  preferred_time: string
+  start_time: string
+}
 interface Todo { title: string; due_date: string }
 interface CalEvent { title: string; date: string; start_time: string; end_time: string }
 interface SearchSource { title: string; url: string }
@@ -22,7 +45,10 @@ interface Plan {
   message: string
   goal_title: string
   goal_domain: string
+  available_time_summary?: string
   goal_analysis: GoalAnalysis
+  time_allocation?: TimeAllocation[]
+  daily_habits?: DailyHabit[]
   timeline: TimelineItem[]
   todos: Todo[]
   calendar_events: CalEvent[]
@@ -38,13 +64,52 @@ function formatDate(d: string) {
 }
 
 const LOADING_LABELS: Record<string, string> = {
-  analyzing: '① 目標と課題を分析中...',
-  planning: '② 課題別の解決策を調べて計画を作成中...',
-  saving: '計画を保存中...',
+  analyzing: '① 目標と課題を分析中',
+  planning: '② 課題別の解決策を調べて計画を作成中',
+  saving: '計画を保存中',
 }
 
 const isLoadingState = (s: PlanState) =>
   s === 'analyzing' || s === 'planning' || s === 'saving'
+
+function StatusText({ message }: { message: string }) {
+  if (!message) return null
+  return (
+    <span style={{ fontSize: 15, color: 'var(--text)' }}>
+      {message}..<span style={{ animation: 'blink 1s step-start infinite' }}>.</span>
+    </span>
+  )
+}
+
+async function readSSEToResult(
+  res: Response,
+  onStatus: (msg: string) => void,
+): Promise<Record<string, unknown>> {
+  if (!res.body) throw new Error('no body')
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  let result: Record<string, unknown> = {}
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    buffer += decoder.decode(value, { stream: true })
+    const lines = buffer.split('\n')
+    buffer = lines.pop() ?? ''
+    for (const line of lines) {
+      if (!line.startsWith('data: ')) continue
+      try {
+        const event = JSON.parse(line.slice(6)) as Record<string, unknown>
+        if (event.type === 'status') onStatus(event.message as string)
+        else if (event.type === 'done') result = event
+        else if (event.type === 'error') throw new Error(event.message as string)
+      } catch (e) {
+        if (e instanceof Error && e.message !== 'Unexpected token') throw e
+      }
+    }
+  }
+  return result
+}
 
 export default function OnboardingPlan() {
   const router = useRouter()
@@ -53,9 +118,11 @@ export default function OnboardingPlan() {
   const [input, setInput] = useState('')
   const [aiName, setAiName] = useState('コンシェルジュ')
   const [error, setError] = useState<string | null>(null)
+  const [statusMessage, setStatusMessage] = useState('')
   const [questions, setQuestions] = useState<Question[]>([])
   const [answers, setAnswers] = useState<Record<string, string>>({})
   const [pendingGenerate, setPendingGenerate] = useState<{ goal: string; idealSelf: string; challenges: Challenge[] } | null>(null)
+  const [canRetry, setCanRetry] = useState(false)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
   const initialized = useRef(false)
@@ -63,7 +130,7 @@ export default function OnboardingPlan() {
   useEffect(() => {
     if (initialized.current) return
     initialized.current = true
-    setAiName(sessionStorage.getItem('ai_name') ?? 'コンシェルジュ')
+    setAiName(localStorage.getItem('ai_name') ?? 'コンシェルジュ')
     generatePlan()
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -76,6 +143,7 @@ export default function OnboardingPlan() {
     const idealSelf = sessionStorage.getItem('ideal_self_statement') ?? ''
 
     setError(null)
+    setStatusMessage('')
     // Step 1: 目標分析・課題抽出・質問生成
     setPlanState('analyzing')
     let challenges: Challenge[] = []
@@ -87,13 +155,16 @@ export default function OnboardingPlan() {
         body: JSON.stringify({ action: 'analyze_goal', goal }),
       })
       if (res.ok) {
-        const data = await res.json()
-        challenges = data.challenges ?? []
-        qs = data.questions ?? []
+        const data = await readSSEToResult(res, setStatusMessage)
+        challenges = (data.challenges as Challenge[]) ?? []
+        qs = (data.questions as Question[]) ?? []
       }
     } catch { /* 課題なしで続行 */ }
 
     // 質問がある場合はユーザーへ確認
+    // 分析結果をsessionStorageに保存（ネットワーク切断対策）
+    sessionStorage.setItem('otomo_onboarding_retry', JSON.stringify({ goal, idealSelf, challenges }))
+
     if (qs.length > 0) {
       setQuestions(qs)
       setPendingGenerate({ goal, idealSelf, challenges })
@@ -105,9 +176,24 @@ export default function OnboardingPlan() {
     await callGenerate({ goal, idealSelf, challenges, userAnswers: '' })
   }
 
+  const handleRetryGenerate = async () => {
+    const saved = sessionStorage.getItem('otomo_onboarding_retry')
+    if (!saved) { generatePlan(); return }
+    try {
+      const cached = JSON.parse(saved) as { goal: string; idealSelf: string; challenges: Challenge[] }
+      setError(null)
+      setCanRetry(false)
+      await callGenerate({ ...cached, userAnswers: '' })
+    } catch {
+      generatePlan()
+    }
+  }
+
   const callGenerate = async ({
     goal, idealSelf, challenges, userAnswers,
   }: { goal: string; idealSelf: string; challenges: Challenge[]; userAnswers: string }) => {
+    setStatusMessage('')
+    setCanRetry(false)
     setPlanState('planning')
     try {
       const res = await fetch('/api/v1/onboarding/plan', {
@@ -116,12 +202,14 @@ export default function OnboardingPlan() {
         body: JSON.stringify({ action: 'generate', goal, ideal_self: idealSelf, challenges, user_answers: userAnswers || undefined }),
       })
       if (!res.ok) throw new Error('計画の生成に失敗しました')
-      const data = await res.json()
-      if (data.error) throw new Error(data.error.message)
-      setPlan(data)
+      const data = await readSSEToResult(res, setStatusMessage)
+      if (data.error) throw new Error((data.error as { message: string }).message)
+      sessionStorage.removeItem('otomo_onboarding_retry')
+      setPlan(data as unknown as Plan)
       setPlanState('reviewing')
     } catch (err) {
       setError(err instanceof Error ? err.message : 'エラーが発生しました')
+      setCanRetry(true)
       setPlanState('reviewing')
     }
   }
@@ -167,9 +255,18 @@ export default function OnboardingPlan() {
         body: JSON.stringify({ action: 'confirm', plan }),
       })
       if (!res.ok) throw new Error('保存に失敗しました')
+      const data = await res.json()
+      if (data.agent_name) {
+        sessionStorage.setItem('new_agent', JSON.stringify({
+          name: data.agent_name,
+          reading: data.agent_reading ?? '',
+          goal_title: data.goal_title ?? '',
+          domain: data.goal_domain ?? '',
+        }))
+      }
       setPlanState('done')
       await new Promise(r => setTimeout(r, 1200))
-      router.push('/soa')
+      router.push('/onboarding/finance')
     } catch (err) {
       setError(err instanceof Error ? err.message : 'エラーが発生しました')
       setPlanState('reviewing')
@@ -203,9 +300,7 @@ export default function OnboardingPlan() {
           <div style={{ ...COL, marginBottom: 28, display: 'flex', gap: 12, alignItems: 'flex-start' }}>
             <div style={{ marginTop: 2 }}><Avatar /></div>
             <div>
-              <p style={{ fontSize: 15, lineHeight: 1.75, color: 'var(--text)', margin: 0 }}>
-                {LOADING_LABELS[planState]}
-              </p>
+              <StatusText message={statusMessage || LOADING_LABELS[planState]} />
               <p style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 6 }}>少し待ってね</p>
             </div>
           </div>
@@ -276,6 +371,86 @@ export default function OnboardingPlan() {
                 <div style={{ background: 'var(--surface)', border: '1.5px solid var(--accent)', borderRadius: 16, padding: '16px 18px' }}>
                   <p style={{ fontSize: 11, color: 'var(--accent-light)', fontWeight: 600, letterSpacing: '0.1em', marginBottom: 8 }}>🎯 最終目標</p>
                   <p style={{ fontSize: 15, color: 'var(--text)', fontWeight: 500, lineHeight: 1.6, margin: 0 }}>{plan.goal_analysis.final_goal}</p>
+                  {plan.available_time_summary && (
+                    <p style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 10, paddingTop: 10, borderTop: '1px solid var(--border)', margin: 0 }}>⏱ {plan.available_time_summary}</p>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* 時間配分（抽象レベル） */}
+            {plan.time_allocation && plan.time_allocation.length > 0 && (
+              <div style={{ ...COL, marginBottom: 28 }}>
+                <p style={{ fontSize: 12, color: 'var(--text-muted)', fontWeight: 600, letterSpacing: '0.08em', marginBottom: 10 }}>⏱ 時間の使い方（週次配分）</p>
+                <div style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 14, overflow: 'hidden' }}>
+                  {/* バー */}
+                  <div style={{ display: 'flex', height: 8 }}>
+                    {plan.time_allocation.map((a, i) => {
+                      const colors = ['#F59E0B', '#60A5FA', '#4ADE80', '#F472B6', '#A78BFA', '#FACC15']
+                      return <div key={i} style={{ flex: a.percentage, background: colors[i % colors.length] }} />
+                    })}
+                  </div>
+                  {/* 凡例 */}
+                  <div style={{ padding: '12px 16px', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    {plan.time_allocation.map((a, i) => {
+                      const colors = ['#F59E0B', '#60A5FA', '#4ADE80', '#F472B6', '#A78BFA', '#FACC15']
+                      return (
+                        <div key={i} style={{ display: 'flex', alignItems: 'flex-start', gap: 10 }}>
+                          <div style={{ width: 10, height: 10, borderRadius: 2, background: colors[i % colors.length], flexShrink: 0, marginTop: 3 }} />
+                          <div style={{ flex: 1 }}>
+                            <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
+                              <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text)' }}>{a.category}</span>
+                              <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>{a.percentage}%（週{Math.round(a.weekly_min / 60 * 10) / 10}時間）</span>
+                            </div>
+                            {a.reason && <p style={{ fontSize: 11, color: 'var(--text-muted)', margin: '2px 0 0', lineHeight: 1.5 }}>{a.reason}</p>}
+                          </div>
+                        </div>
+                      )
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* 日常習慣タスク（具体アクション） */}
+            {plan.daily_habits && plan.daily_habits.length > 0 && (
+              <div style={{ ...COL, marginBottom: 28 }}>
+                <p style={{ fontSize: 12, color: 'var(--text-muted)', fontWeight: 600, letterSpacing: '0.08em', marginBottom: 10 }}>🔁 毎日の習慣タスク</p>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                  {plan.daily_habits.map((h, i) => (
+                    <div key={i} style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 14, overflow: 'hidden' }}>
+                      {/* ヘッダー */}
+                      <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                        <div>
+                          <p style={{ fontSize: 14, fontWeight: 600, color: 'var(--text)', margin: 0 }}>{h.title}</p>
+                          {h.resource && <p style={{ fontSize: 11, color: 'var(--accent-light)', margin: '3px 0 0' }}>📚 {h.resource}</p>}
+                        </div>
+                        <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+                          <span style={{ fontSize: 11, color: 'var(--accent-light)', background: 'var(--surface-elevated)', borderRadius: 6, padding: '3px 8px' }}>{h.frequency}</span>
+                          <span style={{ fontSize: 11, color: 'var(--text-muted)', background: 'var(--surface-elevated)', borderRadius: 6, padding: '3px 8px' }}>{h.duration_min}分</span>
+                        </div>
+                      </div>
+                      {/* 具体アクション */}
+                      <div style={{ padding: '12px 16px', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                        {(h.what_to_do ?? h.detail) && (
+                          <div>
+                            <p style={{ fontSize: 10, color: 'var(--text-muted)', fontWeight: 600, letterSpacing: '0.08em', marginBottom: 4 }}>やること</p>
+                            <p style={{ fontSize: 13, color: 'var(--text)', lineHeight: 1.65, margin: 0 }}>{h.what_to_do ?? h.detail}</p>
+                          </div>
+                        )}
+                        {h.daily_target && (
+                          <div style={{ background: 'var(--surface-elevated)', borderRadius: 8, padding: '8px 10px', borderLeft: '3px solid var(--accent)' }}>
+                            <p style={{ fontSize: 11, color: 'var(--accent-light)', fontWeight: 600, marginBottom: 2 }}>1回の目標</p>
+                            <p style={{ fontSize: 12, color: 'var(--text)', margin: 0 }}>{h.daily_target}</p>
+                          </div>
+                        )}
+                        {h.phase_note && (
+                          <p style={{ fontSize: 11, color: 'var(--text-muted)', margin: 0, fontStyle: 'italic' }}>📈 {h.phase_note}</p>
+                        )}
+                        <p style={{ fontSize: 11, color: 'var(--text-muted)', margin: 0 }}>{h.preferred_time}{h.start_time ? ` ${h.start_time}〜` : ''}</p>
+                      </div>
+                    </div>
+                  ))}
                 </div>
               </div>
             )}
@@ -327,19 +502,40 @@ export default function OnboardingPlan() {
                             {item.date_range && <p style={{ fontSize: 11, color: 'var(--text-muted)', margin: 0, flexShrink: 0 }}>{item.date_range}</p>}
                           </div>
 
-                          <div style={{ padding: '12px 14px' }}>
-                            {/* マイルストーン */}
-                            <p style={{ fontSize: 14, fontWeight: 600, color: 'var(--text)', lineHeight: 1.5, margin: 0, marginBottom: 10 }}>{item.milestone}</p>
+                          <div style={{ padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: 10 }}>
+                            {/* フォーカス + マイルストーン */}
+                            {item.focus && <p style={{ fontSize: 11, color: 'var(--accent-light)', fontWeight: 600, margin: 0 }}>🎯 {item.focus}</p>}
+                            <p style={{ fontSize: 14, fontWeight: 600, color: 'var(--text)', lineHeight: 1.5, margin: 0 }}>{item.milestone}</p>
 
-                            {/* アクション */}
-                            {item.actions?.length > 0 && (
-                              <div style={{ marginBottom: item.key_service ? 10 : 0 }}>
+                            {/* 日次スケジュール */}
+                            {item.daily_schedule && item.daily_schedule.length > 0 && (
+                              <div style={{ background: 'var(--surface-elevated)', borderRadius: 10, padding: '10px 12px' }}>
+                                <p style={{ fontSize: 10, color: 'var(--text-muted)', fontWeight: 600, letterSpacing: '0.08em', marginBottom: 8 }}>1日のスケジュール</p>
+                                {item.daily_schedule.map((s, j) => (
+                                  <div key={j} style={{ display: 'flex', gap: 10, marginBottom: j < item.daily_schedule!.length - 1 ? 6 : 0 }}>
+                                    <span style={{ fontSize: 11, color: 'var(--accent-light)', fontWeight: 600, flexShrink: 0, minWidth: 80 }}>{s.time}</span>
+                                    <p style={{ fontSize: 12, color: 'var(--text)', margin: 0, lineHeight: 1.5 }}>{s.task}</p>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+
+                            {/* アクション（fallback） */}
+                            {!item.daily_schedule && item.actions && item.actions.length > 0 && (
+                              <div>
                                 {item.actions.map((action, j) => (
-                                  <div key={j} style={{ display: 'flex', gap: 8, marginBottom: j < item.actions.length - 1 ? 5 : 0 }}>
+                                  <div key={j} style={{ display: 'flex', gap: 8, marginBottom: j < item.actions!.length - 1 ? 5 : 0 }}>
                                     <span style={{ color: 'var(--accent)', fontSize: 11, flexShrink: 0, lineHeight: 1.7 }}>▸</span>
                                     <p style={{ fontSize: 13, color: 'var(--text-muted)', margin: 0, lineHeight: 1.6 }}>{action}</p>
                                   </div>
                                 ))}
+                              </div>
+                            )}
+
+                            {/* 週次目標 */}
+                            {item.weekly_target && (
+                              <div style={{ borderTop: '1px solid var(--border)', paddingTop: 8 }}>
+                                <p style={{ fontSize: 11, color: 'var(--text-muted)', margin: 0 }}>📊 週次確認: {item.weekly_target}</p>
                               </div>
                             )}
 
@@ -424,7 +620,34 @@ export default function OnboardingPlan() {
 
             {planState === 'done' && (
               <div style={{ ...COL, marginBottom: 8 }}>
-                <p style={{ fontSize: 14, color: 'var(--text)', textAlign: 'center' }}>✓ ToDo {plan.todos?.length}件・予定 {plan.calendar_events?.length}件を登録したよ</p>
+                <p style={{ fontSize: 14, color: 'var(--text)', textAlign: 'center', marginBottom: 16 }}>✓ ToDo {plan.todos?.length}件・予定 {plan.calendar_events?.length}件を登録したよ</p>
+                {plan.calendar_events?.length > 0 && (
+                  <button
+                    onClick={() => {
+                      const vevents = plan.calendar_events.map((e, i) => {
+                        const d = e.date.replace(/-/g, '')
+                        const dtStart = e.start_time ? `${d}T${e.start_time.replace(':', '')}00` : `${d}`
+                        const dtEnd   = e.end_time   ? `${d}T${e.end_time.replace(':', '')}00`   : dtStart
+                        return [
+                          'BEGIN:VEVENT',
+                          `UID:onboarding-${i}-${Date.now()}@otomo`,
+                          `SUMMARY:${e.title}`,
+                          e.start_time ? `DTSTART:${dtStart}` : `DTSTART;VALUE=DATE:${d}`,
+                          e.start_time ? `DTEND:${dtEnd}`     : `DTEND;VALUE=DATE:${d}`,
+                          'END:VEVENT',
+                        ].join('\r\n')
+                      }).join('\r\n')
+                      const ics = `BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//OTOMO//OTOMO//JA\r\n${vevents}\r\nEND:VCALENDAR`
+                      const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' })
+                      const url = URL.createObjectURL(blob)
+                      const a = document.createElement('a'); a.href = url; a.download = 'otomo-plan.ics'; a.click()
+                      URL.revokeObjectURL(url)
+                    }}
+                    style={{ width: '100%', background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 14, padding: '14px 0', fontSize: 14, color: 'var(--text)', cursor: 'pointer' }}
+                  >
+                    カレンダーアプリに追加（.ics）
+                  </button>
+                )}
               </div>
             )}
           </>
@@ -432,7 +655,23 @@ export default function OnboardingPlan() {
 
         {error && (
           <div style={{ ...COL, marginBottom: 16 }}>
-            <p style={{ fontSize: 13, color: '#ef4444', textAlign: 'center' }}>{error}</p>
+            <p style={{ fontSize: 13, color: '#ef4444', textAlign: 'center', marginBottom: canRetry ? 10 : 0 }}>{error}</p>
+            {canRetry && (
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button
+                  onClick={handleRetryGenerate}
+                  style={{ flex: 1, background: 'var(--accent)', color: '#1C1205', borderRadius: 12, padding: '11px 0', fontSize: 13, fontWeight: 600, border: 'none', cursor: 'pointer' }}
+                >
+                  再試行（分析結果を再利用）
+                </button>
+                <button
+                  onClick={() => { setCanRetry(false); setError(null); generatePlan() }}
+                  style={{ flex: 1, background: 'var(--surface)', color: 'var(--text-muted)', borderRadius: 12, padding: '11px 0', fontSize: 13, border: '1px solid var(--border)', cursor: 'pointer' }}
+                >
+                  最初からやり直す
+                </button>
+              </div>
+            )}
           </div>
         )}
 

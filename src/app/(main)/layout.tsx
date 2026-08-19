@@ -35,20 +35,27 @@ function DILogout() {
   return <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--text-muted)" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4" /><polyline points="16 17 21 12 16 7" /><line x1="21" y1="12" x2="9" y2="12" /></svg>
 }
 
-const drawerItems = [
+function DIResources() {
+  return <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--text-muted)" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="M4 19.5A2.5 2.5 0 016.5 17H20" /><path d="M6.5 2H20v20H6.5A2.5 2.5 0 014 19.5v-15A2.5 2.5 0 016.5 2z" /></svg>
+}
+
+const drawerItems: { label: string; Icon: React.ComponentType; href?: string }[] = [
   { label: 'プロフィール', Icon: DIProfile },
   { label: '理想像を確認', Icon: DIIdeal },
   { label: 'ゴール管理', Icon: DIGoals },
+  { label: '教材・サービス一覧', Icon: DIResources, href: '/resources' },
   { label: '設定', Icon: DISettings },
   { label: 'ログアウト', Icon: DILogout },
 ]
 
-const domainShortcuts = [
-  { href: '/rooms/finance/domain', icon: '💰', label: '家計・財務', color: '#FACC15', stat: '貯蓄率 21.4%' },
-  { href: '/rooms/fitness/domain', icon: '💪', label: 'フィットネス', color: '#4ADE80', stat: '今週 2/3回' },
-]
+interface Room {
+  id: string; title: string; domain: string; domain_label: string
+  agent_id: string | null; agent_name: string; icon: string; color: string
+}
 
-function Drawer({ open, onClose }: { open: boolean; onClose: () => void }) {
+function Drawer({ open, onClose, rooms, roomsLoading }: {
+  open: boolean; onClose: () => void; rooms: Room[]; roomsLoading: boolean
+}) {
   return (
     <>
       <div
@@ -82,10 +89,19 @@ function Drawer({ open, onClose }: { open: boolean; onClose: () => void }) {
         {/* domain shortcuts */}
         <div style={{ marginBottom: 8 }}>
           <p style={{ fontSize: 11, color: 'var(--text-muted)', fontWeight: 600, letterSpacing: '0.05em', marginBottom: 6, padding: '0 4px' }}>ドメイン管理</p>
-          {domainShortcuts.map(item => (
-            <Link key={item.href} href={item.href} onClick={onClose} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '10px 8px', borderRadius: 12, textDecoration: 'none' }}>
-              <div style={{ width: 34, height: 34, borderRadius: 10, background: item.color + '22', border: `1px solid ${item.color}55`, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 16, flexShrink: 0 }}>{item.icon}</div>
-              <span style={{ fontSize: 15, color: 'var(--text)' }}>{item.label}</span>
+          {roomsLoading ? (
+            <p style={{ fontSize: 13, color: 'var(--text-muted)', padding: '8px 8px' }}>読み込み中...</p>
+          ) : rooms.length === 0 ? (
+            <Link href="/rooms" onClick={onClose} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 8px', borderRadius: 12, textDecoration: 'none' }}>
+              <span style={{ fontSize: 15, color: 'var(--text-muted)' }}>+ ゴールを追加</span>
+            </Link>
+          ) : rooms.map(room => (
+            <Link key={room.id} href={`/rooms/${room.id}`} onClick={onClose} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '10px 8px', borderRadius: 12, textDecoration: 'none' }}>
+              <div style={{ width: 34, height: 34, borderRadius: 10, background: room.color + '22', border: `1px solid ${room.color}55`, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 16, flexShrink: 0 }}>{room.icon}</div>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <p style={{ fontSize: 14, color: 'var(--text)', margin: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{room.agent_name}</p>
+                <p style={{ fontSize: 11, color: 'var(--text-muted)', margin: 0 }}>{room.domain_label}</p>
+              </div>
               <span style={{ marginLeft: 'auto', fontSize: 13, color: 'var(--text-muted)' }}>›</span>
             </Link>
           ))}
@@ -95,12 +111,19 @@ function Drawer({ open, onClose }: { open: boolean; onClose: () => void }) {
 
         {/* menu items */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-          {drawerItems.map(item => (
-            <button key={item.label} onClick={onClose} style={{ display: 'flex', alignItems: 'center', gap: 16, padding: '13px 12px', background: 'none', border: 'none', cursor: 'pointer', borderRadius: 12, width: '100%', textAlign: 'left' }}>
-              <item.Icon />
-              <span style={{ fontSize: 16, color: 'var(--text)' }}>{item.label}</span>
-            </button>
-          ))}
+          {drawerItems.map(item =>
+            item.href ? (
+              <Link key={item.label} href={item.href} onClick={onClose} style={{ display: 'flex', alignItems: 'center', gap: 16, padding: '13px 12px', borderRadius: 12, textDecoration: 'none' }}>
+                <item.Icon />
+                <span style={{ fontSize: 16, color: 'var(--text)' }}>{item.label}</span>
+              </Link>
+            ) : (
+              <button key={item.label} onClick={onClose} style={{ display: 'flex', alignItems: 'center', gap: 16, padding: '13px 12px', background: 'none', border: 'none', cursor: 'pointer', borderRadius: 12, width: '100%', textAlign: 'left' }}>
+                <item.Icon />
+                <span style={{ fontSize: 16, color: 'var(--text)' }}>{item.label}</span>
+              </button>
+            )
+          )}
         </div>
       </div>
     </>
@@ -117,11 +140,21 @@ const staticTabs = [
 export default function MainLayout({ children }: { children: React.ReactNode }) {
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [soaName, setSoaName] = useState('コンシェルジュ')
+  const [rooms, setRooms] = useState<Room[]>([])
+  const [roomsLoading, setRoomsLoading] = useState(true)
   const pathname = usePathname()
 
   useEffect(() => {
-    const name = sessionStorage.getItem('ai_name')
+    const name = localStorage.getItem('ai_name')
     if (name) setSoaName(name)
+  }, [])
+
+  useEffect(() => {
+    fetch('/api/v1/rooms')
+      .then(r => r.ok ? r.json() : { rooms: [] })
+      .then(d => setRooms(d.rooms ?? []))
+      .catch(() => {})
+      .finally(() => setRoomsLoading(false))
   }, [])
 
   const tabs = [
@@ -132,7 +165,7 @@ export default function MainLayout({ children }: { children: React.ReactNode }) 
 
   return (
     <>
-      <Drawer open={drawerOpen} onClose={() => setDrawerOpen(false)} />
+      <Drawer open={drawerOpen} onClose={() => setDrawerOpen(false)} rooms={rooms} roomsLoading={roomsLoading} />
       <div className="main-shell">
 
         {/* ── Side nav (bottom on mobile / sidebar on desktop) ── */}
@@ -162,12 +195,18 @@ export default function MainLayout({ children }: { children: React.ReactNode }) 
           {/* desktop: domain section */}
           <div className="nav-domain-section">
             <p style={{ fontSize: 10, color: 'var(--text-muted)', fontWeight: 600, letterSpacing: '0.08em', padding: '4px 14px 8px' }}>DOMAINS</p>
-            {domainShortcuts.map(d => (
-              <Link key={d.href} href={d.href} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 14px', borderRadius: 10, textDecoration: 'none' }}>
-                <div style={{ width: 28, height: 28, borderRadius: 8, background: d.color + '22', border: `1px solid ${d.color}55`, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 14, flexShrink: 0 }}>{d.icon}</div>
+            {roomsLoading ? (
+              <p style={{ fontSize: 12, color: 'var(--text-muted)', padding: '4px 14px' }}>...</p>
+            ) : rooms.length === 0 ? (
+              <Link href="/rooms" style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 14px', borderRadius: 10, textDecoration: 'none' }}>
+                <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>+ ゴールを追加</span>
+              </Link>
+            ) : rooms.map(room => (
+              <Link key={room.id} href={`/rooms/${room.id}`} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 14px', borderRadius: 10, textDecoration: 'none' }}>
+                <div style={{ width: 28, height: 28, borderRadius: 8, background: room.color + '22', border: `1px solid ${room.color}55`, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 14, flexShrink: 0 }}>{room.icon}</div>
                 <div style={{ flex: 1, minWidth: 0 }}>
-                  <p style={{ fontSize: 13, color: 'var(--text)', fontWeight: 500 }}>{d.label}</p>
-                  <p style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 1 }}>{d.stat}</p>
+                  <p style={{ fontSize: 13, color: 'var(--text)', fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{room.agent_name}</p>
+                  <p style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 1 }}>{room.domain_label}</p>
                 </div>
                 <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>›</span>
               </Link>

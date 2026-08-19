@@ -47,6 +47,21 @@ export async function middleware(request: NextRequest) {
     return NextResponse.redirect(redirectUrl)
   }
 
+  // 認証済みユーザーがオンボーディングページにアクセス → 完了済みなら /soa へ
+  if (user && pathname.startsWith('/onboarding') && !pathname.startsWith('/api/')) {
+    const { data: userData } = await supabase
+      .from('users')
+      .select('onboarding_completed')
+      .eq('id', user.id)
+      .maybeSingle()
+
+    if (userData?.onboarding_completed === true) {
+      const redirectUrl = request.nextUrl.clone()
+      redirectUrl.pathname = '/soa'
+      return NextResponse.redirect(redirectUrl)
+    }
+  }
+
   return response
 }
 

@@ -71,7 +71,7 @@ export default function MarkdownMessage({ text }: { text: string }) {
   const tokens = tokenize(text)
 
   return (
-    <div style={{ fontSize: 15, lineHeight: 1.75, color: 'var(--text)' }}>
+    <div style={{ fontSize: 15, lineHeight: 1.75, color: 'var(--text)', overflowWrap: 'break-word', wordBreak: 'break-word', minWidth: 0 }}>
       {tokens.map((tok, idx) => {
         switch (tok.type) {
           case 'h1':

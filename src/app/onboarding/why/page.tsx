@@ -16,19 +16,22 @@ export default function OnboardingWhy() {
   const [messages, setMessages] = useState<ChatMessage[]>([INITIAL_AI_MSG])
   const [input, setInput] = useState('')
   const [loading, setLoading] = useState(false)
+  const [researching, setResearching] = useState(false)
+  const [searchContext, setSearchContext] = useState('')
   const [reachedValues, setReachedValues] = useState(false)
   const [idealSelfDraft, setIdealSelfDraft] = useState<string | null>(null)
   const [aiName, setAiName] = useState('凪')
   const bottomRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const isFirstMessage = useRef(true)
 
   useEffect(() => {
-    setAiName(sessionStorage.getItem('ai_name') ?? '凪')
+    setAiName(localStorage.getItem('ai_name') ?? '凪')
   }, [])
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [messages])
+  }, [messages, researching])
 
   const handleSend = async () => {
     const text = input.trim()
@@ -41,6 +44,36 @@ export default function OnboardingWhy() {
     if (textareaRef.current) textareaRef.current.style.height = 'auto'
     setLoading(true)
 
+    // 最初のメッセージ: goal領域を調査して確認事項の仮説を取得
+    let contextForThisTurn = searchContext
+    if (isFirstMessage.current) {
+      isFirstMessage.current = false
+      setResearching(true)
+      try {
+        const r = await fetch('/api/v1/onboarding/intent-research', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ goal: text }),
+        })
+        if (r.ok) {
+          const d = await r.json()
+          if (d.research) {
+            const ctx = [
+              `ドメイン概要: ${d.research.domain_summary ?? ''}`,
+              `一般的な期間: ${d.research.typical_timeline ?? ''}`,
+              `現状レベル確認: ${d.research.level_check ?? ''}`,
+              `よくある壁: ${(d.research.common_barriers ?? []).join(' / ')}`,
+              `有効なリソース: ${(d.research.key_resources ?? []).join(' / ')}`,
+            ].join('\n')
+            setSearchContext(ctx)
+            contextForThisTurn = ctx
+          }
+        }
+      } catch { /* 調査失敗は無視して続行 */ } finally {
+        setResearching(false)
+      }
+    }
+
     try {
       const apiMessages = nextMessages.map((m) => ({
         role: m.role === 'ai' ? 'assistant' : 'user',
@@ -49,7 +82,7 @@ export default function OnboardingWhy() {
       const res = await fetch('/api/v1/onboarding/why-drill', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ messages: apiMessages }),
+        body: JSON.stringify({ messages: apiMessages, search_context: contextForThisTurn }),
       })
       if (!res.ok) throw new Error(`${res.status}`)
       const data = await res.json()
@@ -100,7 +133,14 @@ export default function OnboardingWhy() {
           )
         )}
 
-        {loading && (
+        {researching && (
+          <div style={{ ...COL, marginBottom: 16 }}>
+            <div style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 12, padding: '10px 14px', display: 'flex', alignItems: 'center', gap: 8 }}>
+              <span style={{ fontSize: 13, color: 'var(--text-muted)' }}>🔍 その目標について調べています...</span>
+            </div>
+          </div>
+        )}
+        {loading && !researching && (
           <div style={{ ...COL, marginBottom: 28, display: 'flex', gap: 14, alignItems: 'flex-start' }}>
             <div style={{ width: 28, height: 28, borderRadius: '50%', background: 'var(--accent)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 13, fontWeight: 700, color: '#1C1205', flexShrink: 0 }}>{aiName}</div>
             <p style={{ fontSize: 16, color: 'var(--text-muted)', margin: 0 }}>…</p>
@@ -160,6 +200,21 @@ export default function OnboardingWhy() {
             </div>
           </div>
           <p style={{ fontSize: 12, color: 'var(--text-muted)', textAlign: 'center', marginTop: 8 }}>Shift+Enter で改行</p>
+          <button
+            onClick={async () => {
+              try {
+                await fetch('/api/v1/onboarding/plan', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ action: 'complete' }),
+                })
+              } catch { /* 失敗してもナビゲーションは続行 */ }
+              router.push('/soa')
+            }}
+            style={{ display: 'block', width: '100%', fontSize: 13, color: 'var(--text-muted)', background: 'none', border: 'none', cursor: 'pointer', textAlign: 'center', marginTop: 8, padding: '4px 0' }}
+          >
+            とりあえずスキップして使ってみる →
+          </button>
         </div>
       </div>
     </div>
